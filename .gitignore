@@ -1,0 +1,9 @@
+# Python
+__pycache__/
+*.pyc
+
+# Excel 임시 잠금 파일 (엑셀을 열면 생김)
+~$*
+
+# macOS
+.DS_Store

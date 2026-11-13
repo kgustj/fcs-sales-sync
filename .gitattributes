@@ -1,0 +1,4 @@
+# 윈도우 실행 파일은 CRLF 줄바꿈 유지 (LF면 .bat이 오동작할 수 있음)
+*.bat text eol=crlf
+*.py text eol=crlf
+*.xlsx binary

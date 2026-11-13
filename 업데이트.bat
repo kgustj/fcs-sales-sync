@@ -1,0 +1,824 @@
+@echo off & chcp 65001 >nul & (py -3.15 --version >nul 2>nul || (echo. & echo [X] Python 3.15 is not installed. & echo     Install it first, then run this file again: & echo       winget install 9NQ7512CXL7T & echo       py install 3.15 & echo. & pause & exit /b)) & py -3.15 -x "%~f0" %* & echo. & pause & goto :eof
+# 윗줄: 파이썬 3.15가 있는지 확인하고, 있으면 이 파일을 3.15로 실행하는 명령 (지우지 마세요)
+# 업데이트: TU 판매 웹 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
+# 판매관리 엑셀을 연 채로 아무 때나 실행 (여러 번 눌러도 중복 없음)
+# 처음 실행 때 필요한 패키지를 알아서 설치함
+import datetime as dt
+import glob
+import importlib.metadata  # importlib.invalidate_caches도 이걸로 씀
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+import uuid
+from collections import defaultdict
+from pathlib import Path
+
+# 검은 창(콘솔)에서 한글이 깨지지 않게
+sys.stdout.reconfigure(encoding="utf-8")
+
+
+# 설정 — 엑셀 구조나 웹 주소가 바뀌면 여기만 고치면 됨
+BASE = "https://firstcard.tradinguniversekorea.com"  # 재고 사이트 주소
+OWNER = "tuk"  # 웹의 '우리 소유 재고' (Firstcard 직접 매입 재고는 안 건드림)
+APP_DIR = Path.home() / ".store_sync"  # 로그인 상태·엑셀 백업 저장 폴더
+
+FCS_ITEMS = "FCS 품목"  # 시트 이름
+TU_ITEMS = "TU 품목"
+PRICE_LOG = "단가 변경"
+
+FIRST, LAST = 4, 200  # 날짜 시트 판매 표 행 범위
+# 판매 표 열 (품목·수량·금액·결제): 왼쪽 FCS, 오른쪽 TU
+FCS = dict(item="B", qty="C", amt="D", pay="E")
+TU = dict(item="L", qty="M", amt="N", pay="O")
+
+# TU 품목: B 분류·C 품목명·D 단가·E 재고·F 품목코드 (3~200행), E1 갱신
+# 단가 변경: B 일시·C 품목·D 이전·E 새 단가 (3~1000행, 최신이 위), E1 갱신
+M_FIRST, M_LAST = 3, 200
+LOG_FIRST, LOG_LAST = 3, 1000
+M_ROWS = M_LAST - M_FIRST + 1  # TU 품목 칸 수
+LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
+
+# 엑셀 결제 → 웹 판매유형 (퍼카결제는 안 씀)
+KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "위탁"}
+MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
+
+# 패키지 버전 고정: 새 버전이 나와도 확인한 버전만 씀 (올릴 땐 여기만 고침)
+PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
+
+# 논슈링크·테이프컷 단가 = 같은 품목 슈링크·테이프 단가 − 할인액
+# (웹 단가 안 쓰고, 단가 변경 기록도 안 함. 재고는 웹 값 그대로)
+# {이름 끝: (짝 품목 이름 끝, 할인액)}
+DERIVED = {"(논슈링크)": ("(슈링크)", 5000), "(테이프컷)": ("(테이프)", 10000)}
+
+# TU 품목 정렬: 재고 있는 것 위 → 이 그룹 순서 → 이름순
+GROUPS = [
+    ("일판 포켓몬", "슈링크"),
+    ("일판 포켓몬", "논슈링크"),
+    ("북미 포켓몬", None),
+    ("원피스", "테이프"),
+    ("원피스", "테이프컷"),
+    ("드래곤볼", None),
+]
+
+
+# 작은 도구 함수들
+def die(msg):
+    # 오류 메시지를 보여주고 멈춤
+    print(f"\n✖ {msg}")
+    sys.exit(1)
+
+
+def text(v) -> str:
+    # 엑셀 칸 값을 비교용 문자열로 (빈칸 → '', 3.0 → '3')
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v).strip()
+
+
+def num(v) -> float:
+    # 숫자면 그대로, 아니면 0
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def width(s):
+    # 검은 창에서 보이는 폭 (한글은 2칸)
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
+def pad(s, w):
+    # 보이는 폭 기준으로 오른쪽을 빈칸으로 채움 (한글이 섞여도 줄이 맞게)
+    return s + " " * max(0, w - width(s))
+
+
+def stamp():
+    # 백업 파일 이름에 붙이는 시각 (예: 20261112-183005)
+    return dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+
+def keep_recent(folder, pattern, n=30):
+    # 백업 폴더에서 최근 n개만 남기고 지움
+    for f in sorted(folder.glob(pattern))[:-n]:
+        f.unlink(missing_ok=True)
+
+
+def sheet_date(title, today):
+    # 시트 이름 → 날짜 ('10월30일' → 2026-10-30), 날짜 시트가 아니면 None
+    # 시트 이름엔 연도가 없어서, 작년·올해·내년 중 오늘과 가장 가까운 날짜로 봄
+    # (12월31일 시트를 1월 1일 새벽에 실행해도 2026-12-31, 미리 만든 시트는 올해)
+    m = re.fullmatch(r"\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*", title or "")
+    if not m:
+        return None
+    month, day = int(m.group(1)), int(m.group(2))
+    dates = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            dates.append(dt.date(year, month, day))
+        except ValueError:  # 13월, 2월30일 같은 없는 날짜
+            pass
+    return min(dates, key=lambda d: abs(d - today), default=None)
+
+
+# 엑셀 연결 (xlwings): 열려 있는 판매관리 파일을 찾아서 읽고 쓰기
+class ExcelBook:
+    def __init__(self):
+        import xlwings as xw
+
+        # 열린 파일 중 'TU 품목' 시트가 있는 것 찾기
+        cands = [
+            b
+            for app in xw.apps
+            for b in app.books
+            if TU_ITEMS in [s.name for s in b.sheets]
+        ]
+        if not cands:
+            die(
+                "판매관리 엑셀이 열려 있지 않아요. "
+                "파일을 열고 다시 실행해 주세요."
+            )
+        if len(cands) > 1:
+            die(
+                "판매관리 엑셀이 여러 개 열려 있어요. "
+                "하나만 열어 두고 다시 실행해 주세요."
+            )
+        self.wb = cands[0]
+        self.path = Path(self.wb.fullname)
+        # 시트 이름 목록·시트 객체는 한 번만 가져옴 (엑셀 왕복 줄이기)
+        self.sheets = {s.name: s for s in self.wb.sheets}
+        print(f"엑셀: {self.wb.name}")
+
+    def active_name(self):
+        # 지금 보고 있는 시트 이름
+        return self.wb.sheets.active.name
+
+    def sheet_names(self):
+        return list(self.sheets)
+
+    def read(self, sheet, addr):
+        # 범위 값 읽기 (수식 칸은 계산 결과), 항상 [[행], [행], ...] 모양
+        return self.sheets[sheet].range(addr).options(ndim=2).value
+
+    def formulas(self, sheet, addr):
+        # 범위 수식 읽기 (수식이 아니면 값이 글자로 옴)
+        return self.sheets[sheet].range(addr).options(ndim=2).formula
+
+    def write(self, sheet, addr, rows):
+        # 범위에 값 쓰기
+        self.sheets[sheet].range(addr).value = rows
+
+    def date_format(self, sheet, addr, fmt):
+        # 칸 표시 형식 지정 (보이는 모양만 바꿈), 안 되면 그냥 넘어감
+        try:
+            self.sheets[sheet].range(addr).number_format = fmt
+        except Exception:
+            pass
+
+    def backup(self):
+        # 마지막 저장본을 '.store_sync\excel-backup'에 복사 (최근 30개 유지)
+        bdir = APP_DIR / "excel-backup"
+        bdir.mkdir(parents=True, exist_ok=True)
+        stem, ext = self.path.stem, self.path.suffix
+        try:
+            shutil.copy2(self.path, bdir / f"{stem}_{stamp()}{ext}")
+        except Exception as e:
+            print(f"(백업 실패: {e})")
+        # 이 파일 백업만 (이름이 '매장_판매관리'로 같게 시작하는 다른 파일 백업은 빼고)
+        keep_recent(bdir, f"{glob.escape(stem)}_[0-9]*{ext}")
+
+    def save(self):
+        # 저장이 실패해도 값은 이미 엑셀에 있으니, 멈추지 않고 Ctrl+S 안내
+        try:
+            self.wb.save()
+            print(f"✔ 엑셀 저장: {self.wb.name}")
+        except Exception:
+            print(
+                "\n⚠ 엑셀 자동 저장이 안 됐어요. "
+                "값은 다 들어가 있으니 엑셀에서 Ctrl+S로 직접 저장해 주세요."
+            )
+            print(
+                "(읽기 전용·보호된 보기이거나, "
+                "다운로드·메일에서 바로 연 파일이면 저장이 막혀요)"
+            )
+
+
+# 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 웹 판매유형)별로 합산
+# 예) 카드 1 + 카드 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'위탁'): 1}
+def read_tu_sales(book, sheet, codes):
+    # L:O = 품목·수량·금액·결제
+    rows = book.read(sheet, f"{TU['item']}{FIRST}:{TU['pay']}{LAST}")
+    totals, problems = defaultdict(int), []
+    for i, (item, qty, _amt, pay) in enumerate(rows):
+        item, pay, x = text(item), text(pay), FIRST + i
+        if not item:
+            continue  # 빈 줄
+        code = codes.get(item)
+        if not code:
+            problems.append(
+                f"{x}행 '{item}': TU 품목에 품목코드가 없음 → 건너뜀"
+            )
+            continue
+        if pay not in KIND:
+            problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뜀")
+            continue
+        if not isinstance(qty, (int, float)) or qty <= 0 or qty != int(qty):
+            problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뜀")
+            continue
+        totals[(code, KIND[pay])] += int(qty)
+    return dict(totals), problems
+
+
+# 2) 웹에 판매 올리기: 웹 간편입력보다 엑셀이 많은 것만 저장 (y를 눌러야만)
+def quantities(q):
+    # 웹 간편입력 → {(품목코드, 판매유형): 수량} (같은 칸이 여러 줄이면 합산)
+    out = defaultdict(int)
+    for i in q.get("items", []):
+        out[(i["productId"], i["kind"])] += int(i["quantity"])
+    return dict(out)
+
+
+def push_sales(web, d, excel, names):
+    def label(pid):
+        return names.get(pid, pid)
+
+    # 웹에 지금 저장된 그날 간편입력(우리 소유) 불러오기
+    q = web.quick_sheet(d)
+    if q.get("monthClosed"):
+        print("⚠ 이번 달이 웹에서 마감돼 판매는 올리지 않아요.")
+        return
+    if (q.get("closing") or {}).get("closed"):
+        print(f"⚠ {d} 은 웹에서 이미 마감돼 판매는 올리지 않아요.")
+        return
+    before = quantities(q)  # 모든 판매유형 (저장 후 확인용)
+    webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
+
+    # 엑셀이 많으면 웹을 엑셀 수량으로 (하루 총수량이라 다시 눌러도 중복 없음)
+    # 웹이 많으면 '확인 필요'로 알려만 주고 줄이지 않음 (직접 고치기)
+    ups, downs, same = [], [], 0
+    keys = sorted(set(excel) | set(webq), key=lambda k: (label(k[0]), k[1]))
+    nw = max([width("품목")] + [width(label(k[0])) for k in keys])
+    print(f"\n[웹 판매 비교] {d}")
+    if keys:
+        print(f"{pad('품목', nw)}  {pad('결제', 8)}  엑셀    웹")
+    for k in keys:
+        e, w = excel.get(k, 0), webq.get(k, 0)
+        row = f"{pad(label(k[0]), nw)}  {pad(k[1], 8)}  {e:>4}  {w:>4}"
+        if e > w:
+            ups.append({"productId": k[0], "kind": k[1], "quantity": e})
+            print(row + " → 추가")
+        elif e < w:
+            downs.append(k)
+            print(row + " ⚠ 확인 필요")
+        else:
+            same += 1
+            print(row + " → 완료")
+    print(f"완료 {same} · 추가 {len(ups)} · 확인 필요 {len(downs)}")
+    if not ups:
+        return
+
+    # y를 눌러야만 저장 (그냥 엔터면 건너뜀)
+    answer = input(f"\n웹에 {len(ups)}건 저장할까요? (y/N) ")
+    if answer.strip().lower() not in ("y", "yes", "ㅛ"):
+        print("판매 저장은 건너뛰었어요.")
+        return
+
+    # 저장 전 웹 상태를 파일로 남겨 둠 (문제가 생기면 이걸 보고 되돌림)
+    snap = save_web_snapshot(d, q)
+    print(f"저장 전 웹 상태 백업: {snap}")
+
+    # 50개씩 나눠서 저장 (웹 화면의 '변경 내용 저장'과 같은 요청)
+    # 바뀐 품목만 보냄. 웹은 품목·결제별로 덮어써서 안 보낸 품목은 그대로 남음
+    chunks, cur, ids = [], [], set()
+    for it in ups:
+        if it["productId"] not in ids and len(ids) >= MAX_PRODUCTS_PER_SAVE:
+            chunks.append(cur)
+            cur, ids = [], set()
+        cur.append(it)
+        ids.add(it["productId"])
+    chunks.append(cur)
+    for i, chunk in enumerate(chunks, 1):
+        if len(chunks) > 1:
+            # 중간에 멈추면 앞 묶음은 이미 저장된 상태. 다시 실행하면 나머지만 올라감
+            print(f"저장 중 {i}/{len(chunks)} (중간에 멈추면 다시 실행)")
+        # 최신 버전 번호 받기
+        q = web.quick_sheet(d)
+        web.post(
+            "quick-sheet",
+            {
+                "id": str(uuid.uuid4()),
+                "owner": OWNER,
+                "revision": q.get("revision"),
+                "closingRevision": (q.get("closing") or {}).get("revision", 0),
+                "date": d.isoformat(),
+                "note": "엑셀 자동 입력",
+                "items": chunk,
+            },
+        )
+
+    # 저장 후 다시 불러와서 정말 들어갔는지 확인
+    after = quantities(web.quick_sheet(d))
+    bad = [
+        it
+        for it in ups
+        if after.get((it["productId"], it["kind"])) != it["quantity"]
+    ]
+    if bad:
+        die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
+    # 안 보낸 품목이 지워지거나 줄지 않았는지도 확인
+    # (웹이 '그날 목록 전체'를 덮어쓰는 방식으로 바뀌면 여기서 잡힘)
+    sent = {(it["productId"], it["kind"]) for it in ups}
+    lost = [
+        f"{label(k[0])} {k[1]} {qty}→{after.get(k, 0)}"
+        for k, qty in before.items()
+        if k not in sent and after.get(k, 0) < qty
+    ]
+    if lost:
+        die(
+            f"저장 후 웹에서 {len(lost)}건이 줄거나 사라졌어요: "
+            f"{', '.join(lost)}\n  저장 전 상태: {snap}"
+        )
+    print(f"✔ 웹에 {len(ups)}건 저장 확인 (기존 판매도 그대로)")
+
+
+def save_web_snapshot(d, q):
+    # 저장 직전 웹 간편입력을 '.store_sync\web-backup'에 JSON으로 (최근 30개)
+    bdir = APP_DIR / "web-backup"
+    bdir.mkdir(parents=True, exist_ok=True)
+    path = bdir / f"quick-sheet_{d.isoformat()}_{stamp()}.json"
+    path.write_text(json.dumps(q, ensure_ascii=False, indent=2), "utf-8")
+    keep_recent(bdir, "quick-sheet_*.json")
+    return path
+
+
+# 3) 금액 고정: 품목이 적힌 줄의 금액 수식을 그때 계산된 숫자로 바꿈
+# 대상 시트와 지난 날짜 시트 모두
+# (수량을 고칠 땐 금액도 직접 고치기)
+# 직접 쓴 금액(싱글카드·할인·서비스)과 빈 줄 수식은 그대로 둠
+def price_table(rows):
+    # 품목 시트의 (품목명, 가격) 줄들 → {품목명: 가격}
+    return {text(n): num(p) for n, p in rows if text(n)}
+
+
+def check_fcs_rows(book, sheet, prices):
+    # FCS 표에서 확인이 필요한 줄 (B:E = 품목·수량·금액·결제)
+    rows = book.read(sheet, f"{FCS['item']}{FIRST}:{FCS['pay']}{LAST}")
+    problems = []
+    for i, (item, _qty, _amt, pay) in enumerate(rows):
+        item, pay, x = text(item), text(pay), FIRST + i
+        if not item:
+            continue
+        if item not in prices:
+            problems.append(f"{x}행 '{item}': FCS 품목에 없음 → 금액 0")
+        if not pay:
+            problems.append(f"{x}행 '{item}': 결제 빈칸 → 카드·현금·이체 합계에서 빠짐")
+    return problems
+
+
+def freeze_amounts(book, sheet, prices) -> int:
+    # prices = {'FCS': {품목: 단가}, 'TU': {품목: 단가}}, 고정한 줄 수를 돌려줌
+    # 두 표(B:O)를 수식 한 번에 읽고, 고정할 줄이 있을 때만 값도 읽음
+    # (이미 고정된 지난 시트는 읽기 한 번으로 끝남)
+    forms = book.formulas(sheet, f"B{FIRST}:O{LAST}")
+    cols_ia = [
+        (ord(c["item"]) - ord("B"), ord(c["amt"]) - ord("B")) for c in (FCS, TU)
+    ]
+    if not any(
+        text(rf[ii]) and str(rf[ia]).startswith("=")
+        for rf in forms
+        for ii, ia in cols_ia
+    ):
+        return 0
+    vals = book.read(sheet, f"B{FIRST}:O{LAST}")
+    total = 0
+    for table, cols in (("FCS", FCS), ("TU", TU)):
+        ii, iq, ia = (ord(cols[k]) - ord("B") for k in ("item", "qty", "amt"))
+        out, n = [], 0
+        for rv, rf in zip(vals, forms, strict=True):
+            item, qty, v, fm = text(rv[ii]), rv[iq], rv[ia], rf[ia]
+            is_f = isinstance(fm, str) and fm.startswith("=")
+            if is_f and item:  # 입력된 줄의 수식 → 숫자
+                if not isinstance(v, (int, float)):
+                    v = num(qty) * prices[table].get(item, 0)
+                out.append([v])
+                n += 1
+            else:  # 빈 줄 수식·직접 쓴 숫자·빈칸은 그대로
+                out.append([fm if is_f else v])
+        if n:
+            col = cols["amt"]
+            book.write(sheet, f"{col}{FIRST}:{col}{LAST}", out)
+        total += n
+    return total
+
+
+# 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 재고 있는 것 위로 정렬
+def display_name(p):
+    # 웹 품목 → TU 품목 이름 (예: '원피스 OP17 (테이프)')
+    name, series, cond = p["name"], p.get("series", ""), p.get("condition", "")
+    if name.lower() == "fb01":
+        name = "FB01"
+    if series == "북미 포켓몬":
+        name = f"북미 {name}"
+    elif series == "일판 드래곤볼":
+        name = f"일판 드래곤볼 {name}"
+    return f"{name} ({cond})"
+
+
+def category(p):
+    # 웹 카테고리 → TU 품목 분류
+    s = p.get("series", "")
+    return "드래곤볼" if s in ("드래곤볼", "일판 드래곤볼") else s
+
+
+def group_key(cat, name):
+    # 정렬용 그룹 번호 (GROUPS 순서)
+    cond = name.rsplit("(", 1)[-1].rstrip(")") if "(" in name else ""
+    for i, (c, cd) in enumerate(GROUPS):
+        if cat == c and (cd is None or cond == cd):
+            return i
+    return len(GROUPS)
+
+
+def base_name(name):
+    # 논슈링크·테이프컷이면 (짝 품목 이름, 할인액), 아니면 None
+    # 예) '151 (논슈링크)' → ('151 (슈링크)', 5000)
+    for d, (b, discount) in DERIVED.items():
+        if name.endswith(d):
+            return name[: -len(d)] + b, discount
+    return None
+
+
+def plan_tu_items(raw, state):
+    # 엑셀에 쓰기 전에 새 TU 품목을 계산만 함 (금액 고정할 품목을 먼저 알기 위해)
+    # raw = 지금 TU 품목 시트 B:F
+    rows = [
+        dict(cat=text(b), name=text(c), price=d, stock=e, code=text(f))
+        for b, c, d, e, f in raw
+        if text(c)
+    ]
+    by_code = {r["code"]: r for r in rows if r["code"]}
+    # 코드 없이 직접 적어 둔 줄 (같은 이름의 웹 품목이 나오면 거기에 코드만 붙임)
+    no_code = {r["name"]: r for r in rows if not r["code"]}
+    # 웹에서 '제거됨' 품목은 없는 것으로 봄
+    active = {p["id"]: p for p in state["products"] if not p.get("archivedAt")}
+
+    changed, added = [], []
+    for code, p in active.items():
+        r = by_code.get(code) or no_code.pop(display_name(p), None)
+        is_new = r is None
+        if is_new:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
+            if p.get("priceGross") is None and not p.get("currentStock"):
+                continue  # 단가도 재고도 없으면 추가 안 함
+            r = dict(cat=category(p), name=display_name(p), price=None)
+            rows.append(r)
+            added.append(r["name"])
+        r["code"] = code
+        g = p.get("priceGross")  # 웹 단가 (부가세 포함)
+        # 논슈링크·테이프컷은 제외
+        if g is not None and base_name(r["name"]) is None:
+            if not is_new and g != r["price"]:
+                changed.append((r["name"], r["price"], g))
+            r["price"] = g
+
+    # 재고는 웹 값 그대로. 웹에서 없어졌거나 '제거됨'이면 줄은 남기고 재고 0
+    # (예전 재고가 남아 '재고 있음'으로 위에 뜨지 않게)
+    gone = []
+    for r in rows:
+        if r["code"] in active:
+            r["stock"] = active[r["code"]].get("currentStock") or 0
+        elif r["code"]:
+            r["stock"] = 0
+            gone.append(r["name"])
+
+    # 논슈링크·테이프컷 단가 = 짝 품목 단가 − 할인액 (DERIVED)
+    price_by_name = {r["name"]: r["price"] for r in rows}
+    for r in rows:
+        derived = base_name(r["name"])
+        if derived and isinstance(price_by_name.get(derived[0]), (int, float)):
+            r["price"] = price_by_name[derived[0]] - derived[1]
+
+    if len(rows) > M_ROWS:
+        die(f"TU 품목이 {len(rows)}개라 200행을 넘어요.")
+    rows.sort(
+        key=lambda r: (
+            num(r["stock"]) <= 0,  # 재고 칸에 글자가 있어도 0으로 봄
+            group_key(r["cat"], r["name"]),
+            r["name"],
+        )
+    )
+    # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
+    # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
+    new_items = [
+        (n, price_by_name[n])
+        for n in added
+        if base_name(n) is None and isinstance(price_by_name[n], (int, float))
+    ]
+    return dict(rows=rows, changed=changed, added=added, gone=gone, new_items=new_items)
+
+
+def write_tu_items(book, plan):
+    rows, changed, added = plan["rows"], plan["changed"], plan["added"]
+    # 시트에 쓰기 (B 분류·C 품목명·D 단가·E 재고·F 품목코드)
+    out = [[r["cat"], r["name"], r["price"], r["stock"], r["code"]] for r in rows]
+    out += [[None] * 5] * (M_ROWS - len(out))
+    book.write(TU_ITEMS, f"B{M_FIRST}:F{M_LAST}", out)
+
+    # 갱신 시각 (TU 품목·단가 변경 E1): E1:F1이 합쳐져 있어 시간까지 보임
+    now = dt.datetime.now().replace(second=0, microsecond=0)
+    for sh in (TU_ITEMS, PRICE_LOG):
+        book.write(sh, "E1", now)
+        book.date_format(sh, "E1", "yyyy-mm-dd hh:mm")
+
+    # 결과 안내
+    in_stock = sum(1 for r in rows if num(r["stock"]) > 0)
+    print(f"\n[TU 품목] 재고 있는 품목 {in_stock}개 · 전체 {len(rows)}개")
+    nw = max(map(width, [n for n, *_ in changed] + added), default=0)
+    for n, o, g in changed:
+        old = f"{o:,.0f}" if isinstance(o, (int, float)) else "-"
+        print(f"단가 변경    {pad(n, nw)}  {old:>10} → {g:>10,.0f}")
+    for n in added:
+        print(f"신상품 추가  {n}")
+    if plan["gone"]:
+        print(f"⚠ 웹에서 없어진 품목 (엑셀엔 남겨둠): {', '.join(plan['gone'])}")
+
+    order = {r["name"]: i for i, r in enumerate(rows)}
+    log_price_changes(book, changed, plan["new_items"], order, now)
+
+
+# 5) 단가 변경 기록: 이번에 바뀐 것을 기존 기록 위에 끼워 넣음 (최신이 위)
+# 같은 회차 안에서는 TU 품목 순서, 신상품은 '이전 단가'가 빈칸
+# 일시는 분까지 (같은 날 여러 번 바뀌어도 회차 구분), E1 갱신 시각과 같은 값
+def log_price_changes(book, changed, added, order, now):
+    if not changed and not added:
+        return
+    new = [[now, n, o, g] for n, o, g in changed] + [
+        [now, n, None, g] for n, g in added
+    ]
+    new.sort(key=lambda r: order.get(r[1], len(order)))
+    old = [
+        r
+        for r in book.read(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}")
+        if any(v not in (None, "") for v in r)
+    ]
+    rows = (new + old)[:LOG_ROWS]
+    rows += [[None] * 4] * (LOG_ROWS - len(rows))
+    book.write(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}", rows)
+    book.date_format(PRICE_LOG, f"B{LOG_FIRST}:B{LOG_LAST}", "mm-dd hh:mm")
+    print(f"→ '{PRICE_LOG}' 시트에 {len(new)}건 기록")
+
+
+# 웹 접속: 전용 브라우저에 로그인 상태를 저장해 두고 사이트 API 호출
+class Web:
+    def __enter__(self):
+        from playwright.sync_api import sync_playwright
+
+        self.pw = sync_playwright().start()
+        self._launch(headless=True)  # 화면 없이 시작
+        # 인터넷이 끊겼으면 바로 알림, 로그인 안 돼 있으면 창을 띄워 로그인 받기
+        status = self._session()
+        if status is None:
+            die("웹에 연결할 수 없어요. 인터넷 연결을 확인하고 다시 실행해 주세요.")
+        if not status:
+            self.ctx.close()
+            self._launch(headless=False)
+            page = self._page()
+            page.goto(BASE)
+            print(
+                "\n▶ 열린 브라우저 창에서 로그인해 주세요. "
+                "로그인되면 자동으로 계속돼요 (최대 5분)."
+            )
+            try:
+                for _ in range(150):
+                    page.wait_for_timeout(2000)
+                    if self._session():
+                        break
+                else:
+                    die("로그인을 확인하지 못했어요.")
+            except Exception:
+                die("로그인 창이 닫혔어요. 다시 실행해서 로그인해 주세요.")
+            # 로그인 창은 닫고 화면 없이 다시 열기 (로그인은 저장돼 있음)
+            print("✔ 로그인 확인. 창은 자동으로 닫혀요.")
+            self.ctx.close()
+            self._launch(headless=True)
+        return self
+
+    def _launch(self, headless):
+        # 로그인 상태가 저장되는 전용 크롬 창 (평소 쓰는 크롬과 따로)
+        prof = APP_DIR / "browser-profile"
+        prof.mkdir(parents=True, exist_ok=True)
+        # 크롬 보안 기능(샌드박스)을 켠 채로 실행 ('--no-sandbox' 경고 안 뜸)
+        self.ctx = self.pw.chromium.launch_persistent_context(
+            str(prof), channel="chrome", headless=headless, chromium_sandbox=True
+        )
+
+    def _page(self):
+        # 전용 크롬 창의 탭 (없으면 새로 염)
+        return self.ctx.pages[0] if self.ctx.pages else self.ctx.new_page()
+
+    def _session(self):
+        # 로그인 상태: True 로그인됨 · False 로그인 안 됨 · None 연결 안 됨
+        try:
+            r = self.ctx.request.get(f"{BASE}/api/inventory/session")
+        except Exception:  # 응답 자체가 없음 = 인터넷·사이트 문제 (로그인 문제 아님)
+            return None
+        try:
+            return r.ok and bool((r.json() or {}).get("name"))
+        except Exception:  # JSON 대신 로그인 페이지가 옴
+            return False
+
+    def get(self, path, params=None):
+        # 조회 (읽기만 함)
+        try:
+            r = self.ctx.request.get(
+                f"{BASE}/api/inventory/{path}",
+                params=params,
+                headers={"Cache-Control": "no-store"},
+            )
+        except Exception:
+            die("웹 연결이 끊겼어요. 다시 실행해 주세요.")
+        if not r.ok:
+            die(f"웹 조회 실패 ({r.status}): {path}")
+        try:
+            return r.json()
+        except Exception:  # 로그인 풀림·점검 중이면 JSON 대신 웹페이지가 옴
+            die(f"웹 응답을 읽지 못했어요: {path} — 다시 실행해서 로그인해 주세요.")
+
+    def quick_sheet(self, d):
+        # 그날 간편입력 (우리 소유)
+        return self.get("quick-sheet", {"date": d.isoformat(), "owner": OWNER})
+
+    def post(self, path, body):
+        # 간편입력 저장: 사이트 화면 안에서 보내야
+        # 사이트가 '같은 주소에서 온 요청'으로 받아줌
+        page = self._page()
+        if not page.url.startswith(BASE):
+            page.goto(BASE)
+        js = (
+            "async ([url, body]) => {"
+            " const r = await fetch(url, {"
+            "  method: 'POST', credentials: 'same-origin',"
+            "  headers: {'Content-Type': 'application/json'}, body});"
+            " return {status: r.status, ok: r.ok, text: await r.text()};"
+            "}"
+        )
+        r = page.evaluate(
+            js,
+            [
+                f"{BASE}/api/inventory/{path}",
+                json.dumps(body, ensure_ascii=False),
+            ],
+        )
+        try:
+            data = json.loads(r["text"])
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):  # 글자만 온 응답
+            data = {}
+        if not r["ok"]:
+            msg = data.get("error") or data.get("message") or str(r["status"])
+            if r["status"] == 409:
+                msg += " — 다른 사람이 동시에 수정했어요. 다시 실행해 주세요."
+            die(f"웹 저장 실패 ({r['status']}): {msg}")
+        return data
+
+    def __exit__(self, *exc):
+        self.ctx.close()
+        self.pw.stop()
+
+
+# 전체 순서 (아무 때나 실행해도 됨)
+def dated_sheets(book, today):
+    # 날짜 시트만 {시트 이름: 날짜} ('11월13일', '11월 13일' 모두)
+    out = {}
+    for name in book.sheet_names():
+        d = sheet_date(name, today)
+        if d is not None:
+            out[name] = d
+    return out
+
+
+def pick_sheet(book, dated, today):
+    # 판매를 올릴 날짜 시트: 보고 있는 날짜 시트 → 없으면 오늘 날짜 시트 → 없으면 None
+    name = book.active_name()
+    if name in dated:
+        return name, dated[name]
+    for name, d in dated.items():
+        if d == today:
+            return name, d
+    return None, None
+
+
+def run_update(book):
+    today = dt.date.today()
+    dated = dated_sheets(book, today)
+    name, d = pick_sheet(book, dated, today)
+    if name:
+        print(f"대상 시트: {name}")
+    else:
+        print("날짜 시트가 없어서 판매는 건너뛰고 단가·재고만 갱신해요.")
+
+    # 품목 시트는 여기서 한 번씩만 읽음 (B 분류·C 품목명·D 단가·E 재고·F 코드)
+    # TU 품목은 마지막 갱신 전까지 바뀌지 않아서 같은 값을 계속 씀
+    tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:F{M_LAST}")
+    prices = {
+        "FCS": price_table(book.read(FCS_ITEMS, f"C{M_FIRST}:D{M_LAST}")),
+        "TU": price_table((c, p) for _b, c, p, _e, _f in tu_raw),
+    }
+
+    # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
+    codes = {text(c): text(f) for _b, c, _p, _e, f in tu_raw if text(c) and text(f)}
+    if name:
+        excel, problems = read_tu_sales(book, name, codes)
+        for p in problems:
+            print(f"⚠ {p}")
+
+    # 웹: 판매 올리기 → 최신 단가·재고 받기
+    with Web() as web:
+        if name:
+            push_sales(web, d, excel, {c: n for n, c in codes.items()})
+        # 단가·재고는 항상 이번 달 기준 (지난달 시트를 보고 있어도 TU 품목은 최신으로)
+        state = web.get("state", {"month": today.strftime("%Y-%m")})
+
+    if name:
+        # FCS 표: 품목 목록에 없는 품목·결제 빈칸 알려주기
+        # (엑셀에서도 빨간색으로 표시됨. 목록에 있는데 금액을 0으로 고친 서비스는 제외)
+        for p in check_fcs_rows(book, name, prices["FCS"]):
+            print(f"⚠ FCS {p}")
+
+    # 금액 고정은 단가 갱신 '전에' (판 시점 가격으로 남기기)
+    # 대상 시트 + 지난 날짜 시트(최근 40일, 이미 고정된 시트는 바뀌는 것 없음)
+    since = today - dt.timedelta(days=40)
+    past = [s for s, sd in dated.items() if since <= sd < today and s != name]
+    for sheet in ([name] if name else []) + past:
+        n = freeze_amounts(book, sheet, prices)
+        if n:
+            print(f"[금액 고정] {sheet} 시트 {n}줄을 숫자로 바꿈")
+
+    write_tu_items(book, plan_tu_items(tu_raw, state))
+    print("\n→ TU 품목 시트 위쪽 재고와 진열대 실셈을 맞춰 보세요.")
+
+
+# 실행 준비: 크롬 확인, 패키지(xlwings·playwright)가 없거나 버전이 다르면 설치
+def chrome_installed():
+    # 크롬이 설치돼 있는지 (보통 설치 위치 3곳 확인)
+    bases = [
+        os.environ.get("ProgramFiles"),
+        os.environ.get("ProgramFiles(x86)"),
+        os.environ.get("LOCALAPPDATA"),
+    ]
+    for base in bases:
+        if not base:
+            continue
+        exe = Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"
+        if exe.exists():
+            return True
+    return False
+
+
+def installed(pkg):
+    # 설치된 패키지 버전 (없으면 None)
+    try:
+        return importlib.metadata.version(pkg)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
+def prepare():
+    if not chrome_installed():
+        die("크롬을 설치해주세요")
+    missing = [f"{m}=={v}" for m, v in PACKAGES.items() if installed(m) != v]
+    if not missing:
+        return
+    print(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
+    cmd = [sys.executable, "-m", "pip", "install", *missing]
+    if subprocess.run(cmd).returncode != 0:
+        die(
+            "패키지 설치가 안 됐어요. "
+            "인터넷 연결을 확인하고 다시 실행해 주세요."
+        )
+    importlib.invalidate_caches()  # 방금 설치한 패키지를 바로 쓸 수 있게
+    print("✔ 패키지 설치 완료\n")
+
+
+def main():
+    prepare()  # 크롬·패키지 확인
+    try:
+        book = ExcelBook()
+        book.backup()  # 바꾸기 전에 백업
+        run_update(book)
+        book.save()  # 엑셀 저장
+    except Exception as e:
+        # 칸을 입력하는 중이면 엑셀이 프로그램 요청을 거절함 (com_error)
+        if "com_error" not in type(e).__name__:
+            raise
+        die(
+            "엑셀이 바빠서 응답하지 않아요. 칸을 입력하는 중이면 Enter나 Esc를 "
+            "누르고 다시 실행해 주세요."
+        )
+
+
+if __name__ == "__main__":
+    main()
