@@ -1,4 +1,4 @@
-@echo off & chcp 65001 >nul & (py -3.15 --version >nul 2>nul || (echo. & echo [X] Python 3.15 is not installed. & echo     Install it first, then run this file again: & echo       winget install 9NQ7512CXL7T & echo       py install 3.15 & echo. & pause & exit /b)) & py -3.15 -x "%~f0" %* & echo. & pause & goto :eof
+@echo off & chcp 65001 >nul & (py -3.15 --version >nul 2>nul || (echo. & echo [X] Python 3.15 is not installed. & echo     Install it first, then run this file again: & echo       winget install 9NQ7512CXL7T & echo       py install 3.15 & echo. & pause & exit /b)) & py -3.15 -P -x "%~f0" %* & echo. & pause & goto :eof
 # 업데이트.bat 맨 윗줄: 파이썬 3.15가 있는지 확인하고, 있으면 이 파일을 3.15로 실행하는 명령 (지우지 마세요)
 # 업데이트: TU 판매 웹 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
 # 판매관리 엑셀을 연 채로 아무 때나 실행 (여러 번 눌러도 중복 없음)
@@ -15,6 +15,7 @@ import sys
 import unicodedata
 import uuid
 from collections import defaultdict
+from urllib.parse import urlsplit
 from pathlib import Path
 from typing import NamedTuple, NoReturn
 
@@ -46,6 +47,7 @@ LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 # 엑셀 결제 → 웹 판매유형 (퍼카결제는 안 씀)
 KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "위탁"}
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
+BIG_QTY = 100  # 한 줄 수량이 이보다 크면 오타일 수 있어 경고
 
 # 패키지 버전 고정: 새 버전이 나와도 확인한 버전만 씀 (올릴 땐 여기만 고침)
 PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
@@ -192,7 +194,11 @@ class ExcelBook:
         try:
             shutil.copy2(self.path, bdir / f"{stem}_{stamp()}{ext}")
         except Exception as e:
-            print(f"(백업 실패: {e})")
+            # 원드라이브에서 연 파일·디스크 꽉 참 등. 백업 없이 바꾸면 되돌릴 수 없음
+            print(f"\n⚠ 엑셀 백업이 안 됐어요: {e}")
+            answer = input("백업 없이 계속할까요? (y/N) ")
+            if answer.strip().lower() not in ("y", "yes", "ㅛ"):
+                die("백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요.")
         # 이 파일 백업만: '이름_20261112-183005.xlsx' 모양만 정리
         # ('이름_2.xlsx'처럼 이름이 비슷한 다른 파일 백업은 안 건드림)
         digit = "[0-9]"
@@ -238,6 +244,8 @@ def read_tu_sales(
         if not isinstance(qty, (int, float)) or qty <= 0 or qty != int(qty):
             problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뜀")
             continue
+        if qty > BIG_QTY:
+            problems.append(f"{x}행 '{item}': 수량 {int(qty)} — 오타가 아닌지 확인")
         totals[(code, KIND[pay])] += int(qty)
     return dict(totals), problems
 
@@ -471,6 +479,32 @@ def base_name(name: str) -> tuple[str, int] | None:
     return None
 
 
+def clean_products(state: dict) -> tuple[list[dict], list[str]]:
+    # 웹 품목을 엑셀에 쓰기 전에 검사 (사이트가 이상한 값을 줘도 엑셀이 안 망가지게)
+    # 글자가 = + - @ 로 시작하면 엑셀이 수식으로 받아들여서 그 품목은 건너뜀
+    # 단가·재고가 숫자가 아니면 단가는 없음, 재고는 0으로 봄
+    def is_number(v) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+    def bad_text(v) -> bool:
+        v = "" if v is None else str(v)
+        return v[:1] in ("=", "+", "-", "@") or any(ord(c) < 32 for c in v)
+
+    products, skipped = [], []
+    for p in state.get("products", []):
+        texts = [p.get(k) for k in ("id", "name", "series", "condition")]
+        if not p.get("id") or not p.get("name") or any(map(bad_text, texts)):
+            skipped.append(repr(p.get("name"))[:40])
+            continue
+        p = dict(p)
+        if not is_number(p.get("priceGross")):
+            p["priceGross"] = None
+        if not is_number(p.get("currentStock")):
+            p["currentStock"] = 0
+        products.append(p)
+    return products, skipped
+
+
 class TuPlan(NamedTuple):
     # plan_tu_items 계산 결과 (write_tu_items가 엑셀에 씀)
     rows: list[dict]  # 새 TU 품목 줄 (정렬 끝남)
@@ -701,7 +735,8 @@ class Web:
         )
         try:
             page = self._page()
-            if not page.url.startswith(BASE):
+            u, b = urlsplit(page.url), urlsplit(BASE)
+            if (u.scheme, u.netloc) != (b.scheme, b.netloc):  # 사이트 탭이 아니면 이동
                 page.goto(BASE)
             r = page.evaluate(
                 js,
@@ -786,6 +821,9 @@ def run_update(book: ExcelBook) -> None:
             push_sales(web, d, excel, {c: n for n, c in codes.items()})
         # 단가·재고는 항상 이번 달 기준 (지난달 시트를 보고 있어도 TU 품목은 최신으로)
         state = web.get("state", {"month": today.strftime("%Y-%m")})
+    products, skipped = clean_products(state if isinstance(state, dict) else {})
+    if skipped:
+        print(f"⚠ 웹 품목 값이 이상해서 건너뜀: {', '.join(skipped)}")
 
     if name:
         # FCS 표: 품목 목록에 없는 품목·결제 빈칸 알려주기
@@ -802,7 +840,7 @@ def run_update(book: ExcelBook) -> None:
         if n:
             print(f"[금액 고정] {sheet} 시트 {n}줄을 숫자로 바꿈")
 
-    write_tu_items(book, plan_tu_items(tu_raw, state))
+    write_tu_items(book, plan_tu_items(tu_raw, {"products": products}))
     print("\n→ TU 품목 시트 위쪽 재고와 진열대 실셈을 맞춰 보세요.")
 
 
