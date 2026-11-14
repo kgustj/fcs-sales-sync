@@ -4,7 +4,7 @@
 # 처음 실행 때 필요한 패키지를 알아서 설치함
 import datetime as dt
 import glob
-import importlib.metadata  # importlib.invalidate_caches도 이걸로 씀
+import importlib.metadata
 import json
 import os
 import re
@@ -192,8 +192,10 @@ class ExcelBook:
             shutil.copy2(self.path, bdir / f"{stem}_{stamp()}{ext}")
         except Exception as e:
             print(f"(백업 실패: {e})")
-        # 이 파일 백업만 (이름이 '매장_판매관리'로 같게 시작하는 다른 파일 백업은 빼고)
-        keep_recent(bdir, f"{glob.escape(stem)}_[0-9]*{ext}")
+        # 이 파일 백업만: '이름_20261112-183005.xlsx' 모양만 정리
+        # ('이름_2.xlsx'처럼 이름이 비슷한 다른 파일 백업은 안 건드림)
+        digit = "[0-9]"
+        keep_recent(bdir, f"{glob.escape(stem)}_{digit * 8}-{digit * 6}{glob.escape(ext)}")
 
     def save(self) -> None:
         # 저장이 실패해도 값은 이미 엑셀에 있으니, 멈추지 않고 Ctrl+S 안내
@@ -309,12 +311,21 @@ def push_sales(
         cur.append(it)
         ids.add(it["productId"])
     chunks.append(cur)
+    expect = dict(before)  # 저장하면서 웹이 이렇게 돼 있어야 함
     for i, chunk in enumerate(chunks, 1):
         if len(chunks) > 1:
             # 중간에 멈추면 앞 묶음은 이미 저장된 상태. 다시 실행하면 나머지만 올라감
             print(f"저장 중 {i}/{len(chunks)} (중간에 멈추면 다시 실행)")
-        # 최신 버전 번호 받기
+        # 최신 버전 번호 받기. y를 기다리는 동안 다른 사람이 웹을 고쳤거나
+        # 마감했으면 덮어쓰지 않고 멈춤 (비교표가 이미 옛날 것이라서)
         q = web.quick_sheet(d)
+        if q.get("monthClosed") or (q.get("closing") or {}).get("closed"):
+            die(f"그사이 웹에서 {d} 이 마감됐어요. 판매 저장을 멈췄어요.")
+        if quantities(q) != expect:
+            die(
+                "비교한 뒤에 웹 판매가 바뀌었어요 (다른 사람이 수정 중). "
+                "덮어쓰지 않고 멈췄어요. 다시 실행해 주세요."
+            )
         web.post(
             "quick-sheet",
             {
@@ -327,6 +338,7 @@ def push_sales(
                 "items": chunk,
             },
         )
+        expect.update({(it["productId"], it["kind"]): it["quantity"] for it in chunk})
 
     # 저장 후 다시 불러와서 정말 들어갔는지 확인
     after = quantities(web.quick_sheet(d))
@@ -357,7 +369,7 @@ def save_web_snapshot(d: dt.date, q: dict) -> Path:
     # 저장 직전 웹 간편입력을 '.store_sync\web-backup'에 JSON으로 (최근 30개)
     bdir = APP_DIR / "web-backup"
     bdir.mkdir(parents=True, exist_ok=True)
-    path = bdir / f"quick-sheet_{d.isoformat()}_{stamp()}.json"
+    path = bdir / f"quick-sheet_{stamp()}_{d.isoformat()}.json"
     path.write_text(json.dumps(q, ensure_ascii=False, indent=2), "utf-8")
     keep_recent(bdir, "quick-sheet_*.json")
     return path
@@ -621,10 +633,9 @@ class Web:
                     die("로그인을 확인하지 못했어요.")
             except Exception:
                 die("로그인 창이 닫혔어요. 다시 실행해서 로그인해 주세요.")
-            # 로그인 창은 닫고 화면 없이 다시 열기 (로그인은 저장돼 있음)
-            print("✔ 로그인 확인. 창은 자동으로 닫혀요.")
-            self.ctx.close()
-            self._launch(headless=True)
+            # 창을 닫았다 다시 열면 로그인이 풀리는 사이트도 있어서, 이 창으로 계속함
+            # (다음 실행부터는 로그인이 남아 있으면 창 없이 진행)
+            print("✔ 로그인 확인. 창은 작업이 끝나면 자동으로 닫혀요.")
         return self
 
     def _launch(self, headless: bool) -> None:
@@ -646,8 +657,12 @@ class Web:
             r = self.ctx.request.get(f"{BASE}/api/inventory/session")
         except Exception:  # 응답 자체가 없음 = 인터넷·사이트 문제 (로그인 문제 아님)
             return None
+        if r.status in (401, 403):
+            return False
+        if not r.ok:  # 점검 중(503) 같은 사이트 문제
+            return None
         try:
-            return r.ok and bool((r.json() or {}).get("name"))
+            return bool((r.json() or {}).get("name"))
         except Exception:  # JSON 대신 로그인 페이지가 옴
             return False
 
@@ -675,9 +690,6 @@ class Web:
     def post(self, path: str, body: dict) -> dict:
         # 간편입력 저장: 사이트 화면 안에서 보내야
         # 사이트가 '같은 주소에서 온 요청'으로 받아줌
-        page = self._page()
-        if not page.url.startswith(BASE):
-            page.goto(BASE)
         js = (
             "async ([url, body]) => {"
             " const r = await fetch(url, {"
@@ -686,13 +698,22 @@ class Web:
             " return {status: r.status, ok: r.ok, text: await r.text()};"
             "}"
         )
-        r = page.evaluate(
-            js,
-            [
-                f"{BASE}/api/inventory/{path}",
-                json.dumps(body, ensure_ascii=False),
-            ],
-        )
+        try:
+            page = self._page()
+            if not page.url.startswith(BASE):
+                page.goto(BASE)
+            r = page.evaluate(
+                js,
+                [
+                    f"{BASE}/api/inventory/{path}",
+                    json.dumps(body, ensure_ascii=False),
+                ],
+            )
+        except Exception:
+            die(
+                "저장 중에 웹 연결이 끊겼어요. 다시 실행하면 "
+                "이미 저장된 건 '완료'로 나오고 남은 것만 올라가요."
+            )
         try:
             data = json.loads(r["text"])
         except Exception:
@@ -813,6 +834,8 @@ def prepare() -> None:
     missing = [f"{m}=={v}" for m, v in PACKAGES.items() if installed(m) != v]
     if not missing:
         return
+    if os.environ.get("STORE_SYNC_RESTARTED"):  # 다시 시작했는데도 없으면 멈춤
+        die(f"패키지 설치를 확인하지 못했어요: {', '.join(missing)}")
     print(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
     cmd = [sys.executable, "-m", "pip", "install", *missing]
     if subprocess.run(cmd).returncode != 0:
@@ -820,8 +843,11 @@ def prepare() -> None:
             "패키지 설치가 안 됐어요. "
             "인터넷 연결을 확인하고 다시 실행해 주세요."
         )
-    importlib.invalidate_caches()  # 방금 설치한 패키지를 바로 쓸 수 있게
-    print("✔ 패키지 설치 완료\n")
+    # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
+    # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
+    print("✔ 패키지 설치 완료. 다시 시작해요\n")
+    env = {**os.environ, "STORE_SYNC_RESTARTED": "1"}
+    sys.exit(subprocess.run([sys.executable, *sys.orig_argv[1:]], env=env).returncode)
 
 
 def main() -> None:
