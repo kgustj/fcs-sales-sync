@@ -40,9 +40,9 @@ TU = dict(item="L", qty="M", amt="N", pay="O")
 # TU 품목: B 분류·C 품목명·D 단가·E 특가·F 재고·G 품목코드 (3~200행), E1 갱신
 # 특가에 숫자가 있으면 날짜 시트 금액이 '수량 × 특가' (프로그램은 특가를 안 바꿈)
 TU_HEADER = ["분류", "품목명", "단가", "특가", "재고", "품목코드"]  # 2행
-# 단가 변경: B 일시·C 품목·D 이전·E 새 단가 (3~2000행, 최신이 위), E1 갱신
+# 단가 변경: B 일시·C 품목·D 이전·E 새 단가 (3~2002행, 최신이 위), E1 갱신
 M_FIRST, M_LAST = 3, 200
-LOG_FIRST, LOG_LAST = 3, 2000
+LOG_FIRST, LOG_LAST = 3, 2002
 M_ROWS = M_LAST - M_FIRST + 1  # TU 품목 칸 수
 LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 
