@@ -58,15 +58,12 @@ PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
 # {이름 끝: (짝 품목 이름 끝, 할인액)}
 DERIVED = {"(논슈링크)": ("(슈링크)", 5000), "(테이프컷)": ("(테이프)", 10000)}
 
-# TU 품목 정렬: 재고 있는 것 위 → 이 그룹 순서 → 이름순
-GROUPS = [
-    ("일판 포켓몬", "슈링크"),
-    ("일판 포켓몬", "논슈링크"),
-    ("북미 포켓몬", None),
-    ("원피스", "테이프"),
-    ("원피스", "테이프컷"),
-    ("드래곤볼", None),
-]
+# TU 품목 정렬: 재고 있는 것 위 → 분류 순서 → 상품 이름순 → 상태 순서
+# 같은 상품의 슈링크·논슈링크(테이프·테이프컷)는 바로 붙어서 나옴
+GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
+CONDITIONS = ["슈링크", "논슈링크", "테이프", "테이프컷"]
+# 이름순 비교 때 빼는 앞부분 (긴 것부터): '드래곤볼 FB09'와 'FB05'가 FB 순서로 섞이게
+NAME_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 ", "북미 "]
 
 
 # 작은 도구 함수들
@@ -461,13 +458,21 @@ def category(p: dict) -> str:
     return "드래곤볼" if s in ("드래곤볼", "일판 드래곤볼") else s
 
 
-def group_key(cat: str, name: str) -> int:
-    # 정렬용 그룹 번호 (GROUPS 순서)
-    cond = name.rsplit("(", 1)[-1].rstrip(")") if "(" in name else ""
-    for i, (c, cd) in enumerate(GROUPS):
-        if cat == c and (cd is None or cond == cd):
-            return i
-    return len(GROUPS)
+def sort_key(r: dict) -> tuple:
+    # TU 품목 정렬 기준 (재고 있는 것 위 → 분류 → 상품 이름 → 상태)
+    name = r["name"]
+    base, cond = name, ""
+    if name.endswith(")") and " (" in name:
+        base, cond = name[:-1].rsplit(" (", 1)
+    for prefix in NAME_PREFIXES:
+        if base.startswith(prefix):
+            base = base.removeprefix(prefix)
+            break
+    # 대소문자 구분 없이, 숫자는 크기순 (OP9 < OP10)
+    base = re.sub(r"\d+", lambda m: m.group().zfill(6), base.casefold())
+    group = GROUPS.index(r["cat"]) if r["cat"] in GROUPS else len(GROUPS)
+    rank = CONDITIONS.index(cond) if cond in CONDITIONS else len(CONDITIONS)
+    return (num(r["stock"]) <= 0, group, base, rank, name)  # 재고 칸 글자는 0으로 봄
 
 
 def base_name(name: str) -> tuple[str, int] | None:
@@ -565,13 +570,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
 
     if len(rows) > M_ROWS:
         die(f"TU 품목이 {len(rows)}개라 200행을 넘어요.")
-    rows.sort(
-        key=lambda r: (
-            num(r["stock"]) <= 0,  # 재고 칸에 글자가 있어도 0으로 봄
-            group_key(r["cat"], r["name"]),
-            r["name"],
-        )
-    )
+    rows.sort(key=sort_key)
     # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
     # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
     new_items = [
