@@ -59,9 +59,8 @@ PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
 # {이름 끝: (짝 품목 이름 끝, 할인액)}
 DERIVED = {"(논슈링크)": ("(슈링크)", 5000), "(테이프컷)": ("(테이프)", 10000)}
 
-# TU 품목 정렬: 재고 있는 상품 위 → 분류 순서 → 상품 이름순 → 상태 순서
-# 같은 상품의 슈링크·논슈링크(테이프·테이프컷)는 재고와 상관없이 항상 붙어서 나옴
-# (둘 중 하나라도 재고가 있으면 둘 다 위쪽)
+# TU 품목 정렬: 분류 순서 → 상품 이름순 → 상태 순서 (재고와 상관없이 고정된 순서)
+# 같은 상품의 슈링크·논슈링크(테이프·테이프컷)는 항상 붙어서 나옴
 GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
 CONDITIONS = ["슈링크", "논슈링크", "테이프", "테이프컷"]
 # 이름순 비교 때 빼는 앞부분 (긴 것부터): '드래곤볼 FB09'와 'FB05'가 FB 순서로 섞이게
@@ -441,7 +440,7 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
     return total
 
 
-# 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 재고 있는 것 위로 정렬
+# 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
 def display_name(p: dict) -> str:
     # 웹 품목 → TU 품목 이름 (예: '원피스 OP17 (테이프)')
     name, series, cond = p["name"], p.get("series", ""), p.get("condition", "")
@@ -572,13 +571,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
 
     if len(rows) > M_ROWS:
         die(f"TU 품목이 {len(rows)}개라 200행을 넘어요.")
-    # 상품(분류·이름)별로 재고가 하나라도 있으면 그 상품 줄 전체를 위로
-    # (재고 칸에 글자가 있으면 0으로 봄)
-    keys = {id(r): product_key(r) for r in rows}
-    in_stock = {keys[id(r)][:2] for r in rows if num(r["stock"]) > 0}
-    rows.sort(
-        key=lambda r: (keys[id(r)][:2] not in in_stock, *keys[id(r)], r["name"])
-    )
+    rows.sort(key=lambda r: (*product_key(r), r["name"]))
     # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
     # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
     new_items = [
@@ -864,7 +857,7 @@ def run_update(book: ExcelBook) -> None:
             print(f"[금액 고정] {sheet} 시트 {n}줄을 숫자로 바꿈")
 
     write_tu_items(book, plan_tu_items(tu_raw, {"products": products}))
-    print("\n→ TU 품목 시트 위쪽 재고와 진열대 실셈을 맞춰 보세요.")
+    print("\n→ TU 품목 시트 재고와 진열대 실셈을 맞춰 보세요.")
 
 
 # 실행 준비: 크롬 확인, 패키지(xlwings·playwright)가 없거나 버전이 다르면 설치
