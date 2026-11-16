@@ -37,7 +37,9 @@ FIRST, LAST = 4, 200  # 날짜 시트 판매 표 행 범위
 FCS = dict(item="B", qty="C", amt="D", pay="E")
 TU = dict(item="L", qty="M", amt="N", pay="O")
 
-# TU 품목: B 분류·C 품목명·D 단가·E 재고·F 품목코드 (3~200행), E1 갱신
+# TU 품목: B 분류·C 품목명·D 단가·E 재고·F 특가(직접입력)·G 품목코드 (3~200행), E1 갱신
+# 특가에 숫자가 있으면 날짜 시트 금액이 '수량 × 특가' (프로그램은 특가를 안 바꿈)
+TU_HEADER = ["분류", "품목명", "단가", "재고", "특가(직접입력)", "품목코드"]  # 2행
 # 단가 변경: B 일시·C 품목·D 이전·E 새 단가 (3~1000행, 최신이 위), E1 갱신
 M_FIRST, M_LAST = 3, 200
 LOG_FIRST, LOG_LAST = 3, 1000
@@ -228,10 +230,12 @@ def read_tu_sales(
     # L:O = 품목·수량·금액·결제
     rows = book.read(sheet, f"{TU['item']}{FIRST}:{TU['pay']}{LAST}")
     totals, problems = defaultdict(int), []
-    for i, (item, qty, _amt, pay) in enumerate(rows):
+    for i, (item, qty, amt, pay) in enumerate(rows):
         item, pay, x = text(item), text(pay), FIRST + i
         if not item:
             continue  # 빈 줄
+        if not pay and num(amt) == 0:
+            continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
         code = codes.get(item)
         if not code:
             problems.append(
@@ -397,13 +401,13 @@ def check_fcs_rows(book: ExcelBook, sheet: str, prices: dict) -> list[str]:
     # FCS 표에서 확인이 필요한 줄 (B:E = 품목·수량·금액·결제)
     rows = book.read(sheet, f"{FCS['item']}{FIRST}:{FCS['pay']}{LAST}")
     problems = []
-    for i, (item, _qty, _amt, pay) in enumerate(rows):
+    for i, (item, _qty, amt, pay) in enumerate(rows):
         item, pay, x = text(item), text(pay), FIRST + i
         if not item:
             continue
         if item not in prices:
             problems.append(f"{x}행 '{item}': FCS 품목에 없음 → 금액 0")
-        if not pay:
+        if not pay and num(amt) != 0:  # 0원 서비스는 결제 없어도 됨
             problems.append(f"{x}행 '{item}': 결제 빈칸 → 카드·현금·이체 합계에서 빠짐")
     return problems
 
@@ -516,10 +520,10 @@ class TuPlan(NamedTuple):
 
 def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     # 엑셀에 쓰기 전에 새 TU 품목을 계산만 함 (금액 고정할 품목을 먼저 알기 위해)
-    # raw = 지금 TU 품목 시트 B:F
+    # raw = 지금 TU 품목 시트 B:G
     rows = [
-        dict(cat=text(b), name=text(c), price=d, stock=e, code=text(f))
-        for b, c, d, e, f in raw
+        dict(cat=text(b), name=text(c), price=d, stock=e, special=sp, code=text(g))
+        for b, c, d, e, sp, g in raw
         if text(c)
     ]
     by_code = {r["code"]: r for r in rows if r["code"]}
@@ -535,7 +539,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
         if is_new:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
             if p.get("priceGross") is None and not p.get("currentStock"):
                 continue  # 단가도 재고도 없으면 추가 안 함
-            r = dict(cat=category(p), name=display_name(p), price=None)
+            r = dict(cat=category(p), name=display_name(p), price=None, special=None)
             rows.append(r)
             added.append(r["name"])
         r["code"] = code
@@ -584,10 +588,14 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
 
 def write_tu_items(book: ExcelBook, plan: TuPlan) -> None:
     rows, changed, added = plan.rows, plan.changed, plan.added
-    # 시트에 쓰기 (B 분류·C 품목명·D 단가·E 재고·F 품목코드)
-    out = [[r["cat"], r["name"], r["price"], r["stock"], r["code"]] for r in rows]
-    out += [[None] * 5] * (M_ROWS - len(out))
-    book.write(TU_ITEMS, f"B{M_FIRST}:F{M_LAST}", out)
+    # 시트에 쓰기 (B 분류·C 품목명·D 단가·E 재고·F 특가·G 품목코드)
+    # 특가는 직원이 쓴 값 그대로 (줄 순서가 바뀌어도 그 품목을 따라감)
+    out = [
+        [r["cat"], r["name"], r["price"], r["stock"], r["special"], r["code"]]
+        for r in rows
+    ]
+    out += [[None] * 6] * (M_ROWS - len(out))
+    book.write(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}", out)
 
     # 갱신 시각 (TU 품목·단가 변경 E1): E1:F1이 합쳐져 있어 시간까지 보임
     now = dt.datetime.now().replace(second=0, microsecond=0)
@@ -800,16 +808,28 @@ def run_update(book: ExcelBook) -> None:
     else:
         print("날짜 시트가 없어서 판매는 건너뛰고 단가·재고만 갱신해요.")
 
-    # 품목 시트는 여기서 한 번씩만 읽음 (B 분류·C 품목명·D 단가·E 재고·F 코드)
+    # 예전 양식(F가 품목코드)이면 특가·코드가 섞이니 멈춤
+    header = [text(v) for v in book.read(TU_ITEMS, "B2:G2")[0]]
+    if header != TU_HEADER:
+        die(
+            f"'{TU_ITEMS}' 2행 제목이 {TU_HEADER} 와 달라요. "
+            "특가 칸이 있는 새 엑셀 양식인지 확인해 주세요."
+        )
+
+    # 품목 시트는 여기서 한 번씩만 읽음 (B 분류·C 품목명·D 단가·E 재고·F 특가·G 코드)
     # TU 품목은 마지막 갱신 전까지 바뀌지 않아서 같은 값을 계속 씀
-    tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:F{M_LAST}")
+    tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
     prices = {
         "FCS": price_table(book.read(FCS_ITEMS, f"C{M_FIRST}:D{M_LAST}")),
-        "TU": price_table((c, p) for _b, c, p, _e, _f in tu_raw),
+        # 금액 고정용 단가: 특가가 숫자면 특가, 아니면 단가 (엑셀 금액 수식과 같게)
+        "TU": price_table(
+            (c, sp if isinstance(sp, (int, float)) else p)
+            for _b, c, p, _e, sp, _g in tu_raw
+        ),
     }
 
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
-    codes = {text(c): text(f) for _b, c, _p, _e, f in tu_raw if text(c) and text(f)}
+    codes = {text(c): text(g) for _b, c, _p, _e, _sp, g in tu_raw if text(c) and text(g)}
     if name:
         excel, problems = read_tu_sales(book, name, codes)
         for p in problems:
