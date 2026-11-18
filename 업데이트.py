@@ -56,6 +56,7 @@ WEB_EDIT_FROM = dt.date(2026, 11, 18)
 WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 17일
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
 BIG_QTY = 100  # 한 줄 수량이 이보다 크면 오타일 수 있어 경고
+EXTRA_ROWS = 100  # 표 아래에 잘못 적은 줄을 찾아볼 행 수
 
 # 패키지 버전 고정: 새 버전이 나와도 확인한 버전만 씀 (올릴 땐 여기만 고침)
 PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
@@ -142,6 +143,17 @@ def sheet_date(title: str | None, today: dt.date) -> dt.date | None:
     return min(dates, key=lambda d: abs(d - today), default=None)
 
 
+# 시트 보호 허용 항목 (보호를 잠깐 풀었다 다시 걸 때 그대로 살림)
+PROTECT_ALLOW = [
+    f"Allow{n}"
+    for n in (
+        "FormattingCells", "FormattingColumns", "FormattingRows",
+        "InsertingColumns", "InsertingRows", "InsertingHyperlinks",
+        "DeletingColumns", "DeletingRows", "Sorting", "Filtering", "UsingPivotTables",
+    )
+]
+
+
 # 엑셀 연결 (xlwings): 열려 있는 판매관리 파일을 찾아서 읽고 쓰기
 class ExcelBook:
     def __init__(self) -> None:
@@ -186,23 +198,47 @@ class ExcelBook:
         return self.sheets[sheet].range(addr).options(ndim=2).formula
 
     @contextlib.contextmanager
-    def _unlocked(self, sheet: str):
+    def _unlocked(self, sheet: str, strict: bool = True):
         # 보호된 시트(단가 변경 등)는 잠깐 풀고 쓴 뒤 다시 잠금 (암호 없는 보호만)
+        # strict=False면 못 풀어도 멈추지 않고 오류만 냄 (표시 형식처럼 없어도 되는 작업)
         api = self.sheets[sheet].api
         try:
             locked = bool(api.ProtectContents)
         except Exception:  # 윈도우 엑셀이 아니면 확인 못 함 → 그냥 씀
             locked = False
+        opts = {}
         if locked:
+            # 다시 잠글 때 원래 보호 옵션(서식 허용 등)을 그대로 살리려고 기억해 둠
+            try:
+                opts = {
+                    "DrawingObjects": bool(api.ProtectDrawingObjects),
+                    "Scenarios": bool(api.ProtectScenarios),
+                    **{n: bool(getattr(api.Protection, n)) for n in PROTECT_ALLOW},
+                }
+            except Exception:
+                opts = {}
             try:
                 api.Unprotect()
-            except Exception:
-                die(f"'{sheet}' 시트 보호를 풀지 못했어요. 암호를 걸었다면 풀고 다시 실행해 주세요.")
+                if api.ProtectContents:  # 암호 창을 취소한 경우 등
+                    raise RuntimeError("still protected")
+            except Exception as e:
+                if not strict:
+                    raise RuntimeError(f"'{sheet}' 보호 해제 실패") from e
+                die(
+                    f"'{sheet}' 시트 보호를 풀지 못했어요. 암호를 걸었다면 풀고, "
+                    "칸을 입력하는 중이면 Enter나 Esc를 누르고 다시 실행해 주세요."
+                )
         try:
             yield
         finally:
             if locked:
-                api.Protect()
+                try:
+                    api.Protect(Contents=True, **opts)
+                except Exception:  # 옵션을 못 넘기는 엑셀이면 기본 설정으로라도 다시 잠금
+                    try:
+                        api.Protect()
+                    except Exception:
+                        print(f"\n⚠ '{sheet}' 시트 보호가 풀린 채예요. 검토 → 시트 보호로 다시 잠가 주세요.")
 
     def write(self, sheet: str, addr: str, rows: list[list]) -> None:
         # 범위에 값 쓰기
@@ -212,7 +248,7 @@ class ExcelBook:
     def date_format(self, sheet: str, addr: str, fmt: str) -> None:
         # 칸 표시 형식 지정 (보이는 모양만 바꿈), 안 되면 그냥 넘어감
         try:
-            with self._unlocked(sheet):
+            with self._unlocked(sheet, strict=False):
                 self.sheets[sheet].range(addr).number_format = fmt
         except Exception:
             pass
@@ -252,23 +288,29 @@ class ExcelBook:
 
 
 # 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 웹 판매유형)별로 합산
-# 결제·수량이 이상해 건너뛴 줄이 있으면 unsure=True (그 판매가 빠진 합계라 웹을 줄이면 안 됨)
+# 품목·결제·수량이 이상해 건너뛴 줄이 있으면 unsure=True (그 판매가 빠진 합계라 웹을 줄이면 안 됨)
 # 예) 카드 2 + 이체 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'계좌이체'): 2}
 def read_tu_sales(
     book: ExcelBook, sheet: str, codes: dict[str, str]
 ) -> tuple[dict[tuple[str, str], int], list[str], bool]:
     # L:O = 품목·수량·금액·결제
-    rows = book.read(sheet, f"{TU['item']}{FIRST}:{TU['pay']}{LAST}")
+    # 표 아래(LAST+1행~)에 잘못 적은 줄도 같이 읽어서 알려줌
+    rows = book.read(sheet, f"{TU['item']}{FIRST}:{TU['pay']}{LAST + EXTRA_ROWS}")
     totals, problems, unsure = defaultdict(int), [], False
     for i, (item, qty, amt, pay) in enumerate(rows):
         item, pay, x = text(item), text(pay), FIRST + i
         if not item:
             continue  # 빈 줄
-        if not pay and num(amt) == 0:
+        if x > LAST:
+            problems.append(f"{x}행 '{item}': 표({LAST}행) 아래에 있음 → 표 안으로 옮겨 주세요")
+            unsure = True
+            continue
+        if not pay and isinstance(amt, (int, float)) and amt == 0:
             continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
         code = codes.get(item)
         if not code:  # 이름 오타·웹에 없는 품목 (엑셀에서도 빨간색)
             problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드 없음 → 웹에 안 올림")
+            unsure = True  # 이 판매가 빠진 합계라 웹을 줄이면 안 됨
             continue
         if pay not in KIND:
             problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뜀")
@@ -321,7 +363,7 @@ def push_sales(
     # 엑셀에서 지우거나 줄인 판매는 웹에서도 줄임. 단, 건너뛴 줄이 있거나
     # 시트 TU 표가 통째로 비어 있으면(다른 시트에 입력 등) 줄이지 않고 '확인 필요'만
     can_reduce = not unsure and bool(excel)
-    ups, adds, cuts, checks, same = [], 0, 0, 0, 0
+    ups, cut_rows, adds, checks, same = [], [], 0, 0, 0
     keys = sorted(set(excel) | set(webq), key=lambda k: (label(k[0]), k[1]))
     nw = max([width("품목")] + [width(label(k[0])) for k in keys])
     print(f"\n[웹 판매 비교] {d}")
@@ -333,16 +375,26 @@ def push_sales(
         if e == w:
             same += 1
             print(row + " → 완료")
-        elif e < w and not can_reduce:
+        elif e < w and not (can_reduce and k[0] in names):
+            # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
             print(row + " ⚠ 확인 필요")
         else:
             ups.append({"productId": k[0], "kind": k[1], "quantity": e})
-            adds, cuts = (adds + 1, cuts) if e > w else (adds, cuts + 1)
-            print(row + (" → 추가" if e > w else " → 줄임"))
-    print(f"완료 {same} · 추가 {adds} · 줄임 {cuts} · 확인 필요 {checks}")
+            if e > w:
+                adds += 1
+                print(row + " → 추가")
+            else:
+                cut_rows.append(f"{label(k[0])} {k[1]} {w}→{e}")
+                print(row + " → 줄임")
+    print(f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}")
     if checks:
-        why = "위 건너뛴 줄" if unsure else "이 시트 TU 표가 비어 있음"
+        if unsure:
+            why = "위 건너뛴 줄"
+        elif not excel:
+            why = "이 시트 TU 표가 비어 있음"
+        else:
+            why = "TU 품목 시트에 없는 웹 품목"
         print(f"⚠ {why} 때문에 웹을 줄이지 않았어요. 엑셀을 고치고 다시 실행하세요.")
     if returns:
         # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 계좌이체와 두 번 잡힘
@@ -364,7 +416,9 @@ def push_sales(
         return
 
     # y를 눌러야만 저장 (그냥 엔터면 건너뜀)
-    answer = input(f"\n웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {cuts}) (y/N) ")
+    if cut_rows:  # 실수로 y를 누르지 않게 줄어드는 판매를 한 번 더 보여줌
+        print("⚠ 웹에서 줄어드는 판매: " + ", ".join(cut_rows))
+    answer = input(f"\n웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) ")
     if answer.strip().lower() not in ("y", "yes", "ㅛ"):
         print("판매 저장은 건너뛰었어요.")
         return
@@ -436,7 +490,7 @@ def push_sales(
             f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: "
             f"{', '.join(lost)}\n  저장 전 상태: {snap}"
         )
-    print(f"✔ 웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {cuts}, 나머지는 그대로)")
+    print(f"✔ 웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로)")
 
 
 def save_web_snapshot(d: dt.date, q: dict) -> Path:
@@ -912,7 +966,17 @@ def run_update(book: ExcelBook) -> None:
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
     codes = {text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)}
     if name:
+        # 같은 날짜 시트가 둘이면 ('11월18일'·'11월 18일') 어느 쪽이 맞는지 몰라 멈춤
+        same_day = [s for s, sd in dated.items() if sd == d]
+        if len(same_day) > 1:
+            die(f"{d} 날짜 시트가 여러 개예요: {', '.join(same_day)}. 하나만 남기고 다시 실행해 주세요.")
         excel, problems, unsure = read_tu_sales(book, name, codes)
+        # TU 박스를 FCS 표(왼쪽)에 적었으면 그 판매가 빠진 합계라 웹을 줄이면 안 됨
+        fcs_items = [text(r[0]) for r in book.read(name, f"{FCS['item']}{FIRST}:{FCS['item']}{LAST}")]
+        for x, item in enumerate(fcs_items, FIRST):
+            if item in codes:
+                problems.append(f"FCS {x}행 '{item}': TU 품목이에요 → 오른쪽 TU 표에 적어 주세요")
+                unsure = True
         for p in problems:
             print(f"⚠ {p}")
 
