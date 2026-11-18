@@ -253,13 +253,14 @@ class ExcelBook:
 
 
 # 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 웹 판매유형)별로 합산
+# 결제·수량이 이상해 건너뛴 줄이 있으면 unsure=True (그 판매가 빠진 합계라 웹을 줄이면 안 됨)
 # 예) 카드 2 + 이체 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'계좌이체'): 2}
 def read_tu_sales(
     book: ExcelBook, sheet: str, codes: dict[str, str]
-) -> tuple[dict[tuple[str, str], int], list[str]]:
+) -> tuple[dict[tuple[str, str], int], list[str], bool]:
     # L:O = 품목·수량·금액·결제
     rows = book.read(sheet, f"{TU['item']}{FIRST}:{TU['pay']}{LAST}")
-    totals, problems = defaultdict(int), []
+    totals, problems, unsure = defaultdict(int), [], False
     for i, (item, qty, amt, pay) in enumerate(rows):
         item, pay, x = text(item), text(pay), FIRST + i
         if not item:
@@ -272,27 +273,35 @@ def read_tu_sales(
             continue
         if pay not in KIND:
             problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뜀")
+            unsure = True
             continue
-        if not isinstance(qty, (int, float)) or qty <= 0 or qty != int(qty):
+        if qty == 0:
+            continue  # 수량 0 = 판매 취소 (웹에서도 빠짐)
+        if not isinstance(qty, (int, float)) or qty < 0 or qty != int(qty):
             problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뜀")
+            unsure = True
             continue
         if qty > BIG_QTY:
             problems.append(f"{x}행 '{item}': 수량 {int(qty)} — 오타가 아닌지 확인")
         totals[(code, KIND[pay])] += int(qty)
-    return dict(totals), problems
+    return dict(totals), problems, unsure
 
 
-# 2) 웹에 판매 올리기: 웹 간편입력보다 엑셀이 많은 것만 저장 (y를 눌러야만)
+# 2) 웹 판매를 엑셀과 같게: 엑셀이 많으면 추가, 적으면 줄임 (y를 눌러야만)
 def quantities(q: dict) -> dict[tuple[str, str], int]:
-    # 웹 간편입력 → {(품목코드, 판매유형): 수량} (같은 칸이 여러 줄이면 합산)
+    # 웹 간편입력 → {(품목코드, 판매유형): 수량} (같은 칸이 여러 줄이면 합산, 0인 칸은 뺌)
     out = defaultdict(int)
     for i in q.get("items", []):
         out[(i["productId"], i["kind"])] += int(i["quantity"])
-    return dict(out)
+    return {k: v for k, v in out.items() if v}
 
 
 def push_sales(
-    web: Web, d: dt.date, excel: dict[tuple[str, str], int], names: dict[str, str]
+    web: Web,
+    d: dt.date,
+    excel: dict[tuple[str, str], int],
+    names: dict[str, str],
+    unsure: bool = False,
 ) -> None:
     def label(pid: str) -> str:
         return names.get(pid, pid)
@@ -309,9 +318,11 @@ def push_sales(
     webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
     returns = sum(v for k, v in before.items() if k[1] == RETURN_KIND)
 
-    # 엑셀이 많으면 웹을 엑셀 수량으로 (하루 총수량이라 다시 눌러도 중복 없음)
-    # 웹이 많으면 '확인 필요'로 알려만 주고 줄이지 않음 (직접 고치기)
-    ups, downs, same = [], [], 0
+    # 웹을 엑셀 수량으로 맞춤 (하루 총수량이라 다시 눌러도 중복 없음)
+    # 엑셀에서 지우거나 줄인 판매는 웹에서도 줄임. 단, 건너뛴 줄이 있거나
+    # 시트 TU 표가 통째로 비어 있으면(다른 시트에 입력 등) 줄이지 않고 '확인 필요'만
+    can_reduce = not unsure and bool(excel)
+    ups, adds, cuts, checks, same = [], 0, 0, 0, 0
     keys = sorted(set(excel) | set(webq), key=lambda k: (label(k[0]), k[1]))
     nw = max([width("품목")] + [width(label(k[0])) for k in keys])
     print(f"\n[웹 판매 비교] {d}")
@@ -320,16 +331,20 @@ def push_sales(
     for k in keys:
         e, w = excel.get(k, 0), webq.get(k, 0)
         row = f"{pad(label(k[0]), nw)}  {pad(k[1], 8)}  {e:>4}  {w:>4}"
-        if e > w:
-            ups.append({"productId": k[0], "kind": k[1], "quantity": e})
-            print(row + " → 추가")
-        elif e < w:
-            downs.append(k)
-            print(row + " ⚠ 확인 필요")
-        else:
+        if e == w:
             same += 1
             print(row + " → 완료")
-    print(f"완료 {same} · 추가 {len(ups)} · 확인 필요 {len(downs)}")
+        elif e < w and not can_reduce:
+            checks += 1
+            print(row + " ⚠ 확인 필요")
+        else:
+            ups.append({"productId": k[0], "kind": k[1], "quantity": e})
+            adds, cuts = (adds + 1, cuts) if e > w else (adds, cuts + 1)
+            print(row + (" → 추가" if e > w else " → 줄임"))
+    print(f"완료 {same} · 추가 {adds} · 줄임 {cuts} · 확인 필요 {checks}")
+    if checks:
+        why = "위 건너뛴 줄" if unsure else "이 시트 TU 표가 비어 있음"
+        print(f"⚠ {why} 때문에 웹을 줄이지 않았어요. 엑셀을 고치고 다시 실행하세요.")
     if returns:
         # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 계좌이체와 두 번 잡힘
         print(
@@ -350,7 +365,7 @@ def push_sales(
         return
 
     # y를 눌러야만 저장 (그냥 엔터면 건너뜀)
-    answer = input(f"\n웹에 {len(ups)}건 저장할까요? (y/N) ")
+    answer = input(f"\n웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {cuts}) (y/N) ")
     if answer.strip().lower() not in ("y", "yes", "ㅛ"):
         print("판매 저장은 건너뛰었어요.")
         return
@@ -361,6 +376,7 @@ def push_sales(
 
     # 50개씩 나눠서 저장 (웹 화면의 '변경 내용 저장'과 같은 요청)
     # 바뀐 품목만 보냄. 웹은 품목·결제별로 덮어써서 안 보낸 품목은 그대로 남음
+    # (0을 보내면 그 칸이 비워짐. 웹 화면도 같은 방식)
     chunks, cur, ids = [], [], set()
     for it in ups:
         if it["productId"] not in ids and len(ids) >= MAX_PRODUCTS_PER_SAVE:
@@ -397,13 +413,14 @@ def push_sales(
             },
         )
         expect.update({(it["productId"], it["kind"]): it["quantity"] for it in chunk})
+        expect = {k: v for k, v in expect.items() if v}  # 0인 칸은 웹에서 없어짐
 
     # 저장 후 다시 불러와서 정말 들어갔는지 확인
     after = quantities(web.quick_sheet(d))
     bad = [
         it
         for it in ups
-        if after.get((it["productId"], it["kind"])) != it["quantity"]
+        if after.get((it["productId"], it["kind"]), 0) != it["quantity"]
     ]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
@@ -420,7 +437,7 @@ def push_sales(
             f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: "
             f"{', '.join(lost)}\n  저장 전 상태: {snap}"
         )
-    print(f"✔ 웹에 {len(ups)}건 저장 확인 (기존 판매도 그대로)")
+    print(f"✔ 웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {cuts}, 나머지는 그대로)")
 
 
 def save_web_snapshot(d: dt.date, q: dict) -> Path:
@@ -896,14 +913,14 @@ def run_update(book: ExcelBook) -> None:
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
     codes = {text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)}
     if name:
-        excel, problems = read_tu_sales(book, name, codes)
+        excel, problems, unsure = read_tu_sales(book, name, codes)
         for p in problems:
             print(f"⚠ {p}")
 
     # 웹: 판매 올리기 → 최신 단가·재고 받기
     with Web() as web:
         if name:
-            push_sales(web, d, excel, {c: n for n, c in codes.items()})
+            push_sales(web, d, excel, {c: n for n, c in codes.items()}, unsure)
         # 단가·재고는 항상 이번 달 기준 (지난달 시트를 보고 있어도 TU 품목은 최신으로)
         state = web.get("state", {"month": today.strftime("%Y-%m")})
     products, skipped = clean_products(state if isinstance(state, dict) else {})
