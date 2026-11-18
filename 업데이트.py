@@ -154,10 +154,7 @@ class ExcelBook:
             if TU_ITEMS in [s.name for s in b.sheets]
         ]
         if not cands:
-            die(
-                "판매관리 엑셀이 열려 있지 않아요. "
-                "파일을 열고 다시 실행해 주세요."
-            )
+            die("판매관리 엑셀이 열려 있지 않아요. " "파일을 열고 다시 실행해 주세요.")
         if len(cands) > 1:
             die(
                 "판매관리 엑셀이 여러 개 열려 있어요. "
@@ -207,11 +204,15 @@ class ExcelBook:
             print(f"\n⚠ 엑셀 백업이 안 됐어요: {e}")
             answer = input("백업 없이 계속할까요? (y/N) ")
             if answer.strip().lower() not in ("y", "yes", "ㅛ"):
-                die("백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요.")
+                die(
+                    "백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요."
+                )
         # 이 파일 백업만: '이름_20261112-183005.xlsx' 모양만 정리
         # ('이름_2.xlsx'처럼 이름이 비슷한 다른 파일 백업은 안 건드림)
         digit = "[0-9]"
-        keep_recent(bdir, f"{glob.escape(stem)}_{digit * 8}-{digit * 6}{glob.escape(ext)}")
+        keep_recent(
+            bdir, f"{glob.escape(stem)}_{digit * 8}-{digit * 6}{glob.escape(ext)}"
+        )
 
     def save(self) -> None:
         # 저장이 실패해도 값은 이미 엑셀에 있으니, 멈추지 않고 Ctrl+S 안내
@@ -377,9 +378,7 @@ def push_sales(
     # 저장 후 다시 불러와서 정말 들어갔는지 확인
     after = quantities(web.quick_sheet(d))
     bad = [
-        it
-        for it in ups
-        if after.get((it["productId"], it["kind"])) != it["quantity"]
+        it for it in ups if after.get((it["productId"], it["kind"])) != it["quantity"]
     ]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
@@ -862,7 +861,9 @@ def run_update(book: ExcelBook) -> None:
     }
 
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
-    codes = {text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)}
+    codes = {
+        text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)
+    }
     if name:
         excel, problems = read_tu_sales(book, name, codes)
         for p in problems:
@@ -931,10 +932,7 @@ def prepare() -> None:
     print(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
     cmd = [sys.executable, "-m", "pip", "install", *missing]
     if subprocess.run(cmd).returncode != 0:
-        die(
-            "패키지 설치가 안 됐어요. "
-            "인터넷 연결을 확인하고 다시 실행해 주세요."
-        )
+        die("패키지 설치가 안 됐어요. " "인터넷 연결을 확인하고 다시 실행해 주세요.")
     # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
     # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
     print("✔ 패키지 설치 완료. 다시 시작해요\n")
