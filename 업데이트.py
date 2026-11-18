@@ -266,8 +266,9 @@ def read_tu_sales(
         if not pay and num(amt) == 0:
             continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
         code = codes.get(item)
-        if not code:
-            continue  # 웹에 없는 품목(코드 없음) → 웹에 안 올림 (이름 오타는 엑셀에서 빨간색)
+        if not code:  # 이름 오타·웹에 없는 품목 (엑셀에서도 빨간색)
+            problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드 없음 → 웹에 안 올림")
+            continue
         if pay not in KIND:
             problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뜀")
             continue
@@ -845,9 +846,17 @@ def pick_sheet(
     book: ExcelBook, dated: dict[str, dt.date], today: dt.date
 ) -> tuple[str, dt.date] | tuple[None, None]:
     # 판매를 올릴 날짜 시트: 보고 있는 날짜 시트 → 없으면 오늘 날짜 시트 → 없으면 None
+    # 시트를 미리 만들어 두니, 보고 있는 시트가 오늘이 아니면 물어봄 (어제 시트를 띄워 둔 경우)
     name = book.active_name()
     if name in dated:
-        return name, dated[name]
+        if dated[name] == today:
+            return name, dated[name]
+        answer = input(
+            f"\n오늘은 {md(today)}인데 '{name}' 시트를 보고 있어요. "
+            f"'{name}' 시트로 할까요? (y/N, 엔터면 오늘 시트) "
+        )
+        if answer.strip().lower() in ("y", "yes", "ㅛ"):
+            return name, dated[name]
     for name, d in dated.items():
         if d == today:
             return name, d
