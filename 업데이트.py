@@ -49,6 +49,10 @@ LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 # 퍼카결제·위탁(웹 화면 이름 '반품처리')은 안 쓰고, 웹에 있어도 건드리지 않음
 KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "계좌이체"}
 RETURN_KIND = "위탁"  # 웹 화면에는 '반품처리'로 보임
+# 웹 판매는 이 날짜(11월 18일 포함)부터만 올림. 11월 17일까지 기록은 절대 안 바꿈
+# (현금→계좌이체로 바뀌기 전 기록 보호)
+WEB_EDIT_FROM = dt.date(2026, 11, 18)
+WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 17일
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
 BIG_QTY = 100  # 한 줄 수량이 이보다 크면 오타일 수 있어 경고
 
@@ -87,6 +91,11 @@ def text(v) -> str:
 def num(v) -> int | float:
     # 숫자면 그대로, 아니면 0
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+
+
+def md(d: dt.date) -> str:
+    # 날짜 → '11월 18일'
+    return f"{d.month}월 {d.day}일"
 
 
 def width(s: str) -> int:
@@ -300,10 +309,20 @@ def push_sales(
     if returns:
         # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 계좌이체와 두 번 잡힘
         print(
-            f"ℹ 웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠 "
-            "(예전에 현금을 올린 기록이면 웹에서 계좌이체로 옮겨 주세요)"
+            f"⚠ 웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠. "
+            "예전 프로그램이 현금을 올린 기록이면 계좌이체와 두 번 잡히니 "
+            "웹에서 먼저 고친 뒤 저장하세요"
         )
     if not ups:
+        return
+    if d > dt.date.today():  # 연도가 잘못 잡힌 시트 (예: 내년에 남아 있는 '11월17일')
+        print(f"ℹ {d} 은 아직 안 온 날짜라 웹에 올리지 않아요.")
+        return
+    if d < WEB_EDIT_FROM:  # 비교표만 보여주고 저장은 안 함
+        print(
+            f"ℹ 웹 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
+            f"{md(WEB_LOCKED_UNTIL)}까지 기록은 바꾸지 않아요 (웹에서 직접 확인)."
+        )
         return
 
     # y를 눌러야만 저장 (그냥 엔터면 건너뜀)
@@ -364,17 +383,17 @@ def push_sales(
     ]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
-    # 안 보낸 품목이 지워지거나 줄지 않았는지도 확인
-    # (웹이 '그날 목록 전체'를 덮어쓰는 방식으로 바뀌면 여기서 잡힘)
+    # 안 보낸 칸(반품처리·퍼카결제 포함)이 바뀌지 않았는지도 확인
+    # (웹이 '그날 목록 전체'나 품목 단위로 덮어쓰는 방식으로 바뀌면 여기서 잡힘)
     sent = {(it["productId"], it["kind"]) for it in ups}
     lost = [
-        f"{label(k[0])} {k[1]} {qty}→{after.get(k, 0)}"
-        for k, qty in before.items()
-        if k not in sent and after.get(k, 0) < qty
+        f"{label(k[0])} {k[1]} {before.get(k, 0)}→{after.get(k, 0)}"
+        for k in sorted(set(before) | set(after))
+        if k not in sent and after.get(k, 0) != before.get(k, 0)
     ]
     if lost:
         die(
-            f"저장 후 웹에서 {len(lost)}건이 줄거나 사라졌어요: "
+            f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: "
             f"{', '.join(lost)}\n  저장 전 상태: {snap}"
         )
     print(f"✔ 웹에 {len(ups)}건 저장 확인 (기존 판매도 그대로)")
@@ -737,6 +756,13 @@ class Web:
     def post(self, path: str, body: dict) -> dict:
         # 간편입력 저장: 사이트 화면 안에서 보내야
         # 사이트가 '같은 주소에서 온 요청'으로 받아줌
+        # push_sales가 막지만, 혹시 빠져도 WEB_LOCKED_UNTIL까지는 여기서 한 번 더 막음
+        try:
+            bd = dt.date.fromisoformat(body["date"])
+        except (KeyError, TypeError, ValueError):
+            bd = None
+        if bd is None or bd < WEB_EDIT_FROM:
+            die(f"{md(WEB_LOCKED_UNTIL)}까지 웹 기록은 바꾸지 않아요.")
         js = (
             "async ([url, body]) => {"
             " const r = await fetch(url, {"
@@ -771,7 +797,10 @@ class Web:
         if not r["ok"]:
             msg = data.get("error") or data.get("message") or str(r["status"])
             if r["status"] == 409:
-                msg += " — 다른 사람이 동시에 수정했어요. 다시 실행해 주세요."
+                msg += (
+                    " — 다른 사람이 동시에 고쳤거나, 그날 기준 웹 재고가 모자라요. "
+                    "다시 실행해 보고, 또 나오면 웹 재고를 확인해 주세요."
+                )
             die(f"웹 저장 실패 ({r['status']}): {msg}")
         return data
 
