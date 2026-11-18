@@ -45,8 +45,10 @@ LOG_FIRST, LOG_LAST = 3, 2002
 M_ROWS = M_LAST - M_FIRST + 1  # TU 품목 칸 수
 LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 
-# 엑셀 결제 → 웹 판매유형 (퍼카결제는 안 씀)
-KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "위탁"}
+# 엑셀 결제 → 웹 판매유형 (웹에 현금 칸이 없어 현금은 계좌이체로 합침)
+# 퍼카결제·위탁(웹 화면 이름 '반품처리')은 안 쓰고, 웹에 있어도 건드리지 않음
+KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "계좌이체"}
+RETURN_KIND = "위탁"  # 웹 화면에는 '반품처리'로 보임
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
 BIG_QTY = 100  # 한 줄 수량이 이보다 크면 오타일 수 있어 경고
 
@@ -219,7 +221,7 @@ class ExcelBook:
 
 
 # 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 웹 판매유형)별로 합산
-# 예) 카드 1 + 카드 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'위탁'): 1}
+# 예) 카드 2 + 이체 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'계좌이체'): 2}
 def read_tu_sales(
     book: ExcelBook, sheet: str, codes: dict[str, str]
 ) -> tuple[dict[tuple[str, str], int], list[str]]:
@@ -272,6 +274,7 @@ def push_sales(
         return
     before = quantities(q)  # 모든 판매유형 (저장 후 확인용)
     webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
+    returns = sum(v for k, v in before.items() if k[1] == RETURN_KIND)
 
     # 엑셀이 많으면 웹을 엑셀 수량으로 (하루 총수량이라 다시 눌러도 중복 없음)
     # 웹이 많으면 '확인 필요'로 알려만 주고 줄이지 않음 (직접 고치기)
@@ -294,6 +297,12 @@ def push_sales(
             same += 1
             print(row + " → 완료")
     print(f"완료 {same} · 추가 {len(ups)} · 확인 필요 {len(downs)}")
+    if returns:
+        # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 계좌이체와 두 번 잡힘
+        print(
+            f"ℹ 웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠 "
+            "(예전에 현금을 올린 기록이면 웹에서 계좌이체로 옮겨 주세요)"
+        )
     if not ups:
         return
 
