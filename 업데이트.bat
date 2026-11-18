@@ -3,6 +3,7 @@
 # 업데이트: TU 판매 웹 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
 # 판매관리 엑셀을 연 채로 아무 때나 실행 (여러 번 눌러도 중복 없음)
 # 처음 실행 때 필요한 패키지를 알아서 설치함
+import contextlib
 import datetime as dt
 import glob
 import importlib.metadata
@@ -185,14 +186,35 @@ class ExcelBook:
         # 범위 수식 읽기 (수식이 아니면 값이 글자로 옴)
         return self.sheets[sheet].range(addr).options(ndim=2).formula
 
+    @contextlib.contextmanager
+    def _unlocked(self, sheet: str):
+        # 보호된 시트(단가 변경 등)는 잠깐 풀고 쓴 뒤 다시 잠금 (암호 없는 보호만)
+        api = self.sheets[sheet].api
+        try:
+            locked = bool(api.ProtectContents)
+        except Exception:  # 윈도우 엑셀이 아니면 확인 못 함 → 그냥 씀
+            locked = False
+        if locked:
+            try:
+                api.Unprotect()
+            except Exception:
+                die(f"'{sheet}' 시트 보호를 풀지 못했어요. 암호를 걸었다면 풀고 다시 실행해 주세요.")
+        try:
+            yield
+        finally:
+            if locked:
+                api.Protect()
+
     def write(self, sheet: str, addr: str, rows: list[list]) -> None:
         # 범위에 값 쓰기
-        self.sheets[sheet].range(addr).value = rows
+        with self._unlocked(sheet):
+            self.sheets[sheet].range(addr).value = rows
 
     def date_format(self, sheet: str, addr: str, fmt: str) -> None:
         # 칸 표시 형식 지정 (보이는 모양만 바꿈), 안 되면 그냥 넘어감
         try:
-            self.sheets[sheet].range(addr).number_format = fmt
+            with self._unlocked(sheet):
+                self.sheets[sheet].range(addr).number_format = fmt
         except Exception:
             pass
 

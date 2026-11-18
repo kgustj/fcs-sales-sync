@@ -2,6 +2,7 @@
 # 업데이트: TU 판매 웹 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
 # 판매관리 엑셀을 연 채로 아무 때나 실행 (여러 번 눌러도 중복 없음)
 # 처음 실행 때 필요한 패키지를 알아서 설치함
+import contextlib
 import datetime as dt
 import glob
 import importlib.metadata
@@ -154,7 +155,10 @@ class ExcelBook:
             if TU_ITEMS in [s.name for s in b.sheets]
         ]
         if not cands:
-            die("판매관리 엑셀이 열려 있지 않아요. " "파일을 열고 다시 실행해 주세요.")
+            die(
+                "판매관리 엑셀이 열려 있지 않아요. "
+                "파일을 열고 다시 실행해 주세요."
+            )
         if len(cands) > 1:
             die(
                 "판매관리 엑셀이 여러 개 열려 있어요. "
@@ -181,14 +185,35 @@ class ExcelBook:
         # 범위 수식 읽기 (수식이 아니면 값이 글자로 옴)
         return self.sheets[sheet].range(addr).options(ndim=2).formula
 
+    @contextlib.contextmanager
+    def _unlocked(self, sheet: str):
+        # 보호된 시트(단가 변경 등)는 잠깐 풀고 쓴 뒤 다시 잠금 (암호 없는 보호만)
+        api = self.sheets[sheet].api
+        try:
+            locked = bool(api.ProtectContents)
+        except Exception:  # 윈도우 엑셀이 아니면 확인 못 함 → 그냥 씀
+            locked = False
+        if locked:
+            try:
+                api.Unprotect()
+            except Exception:
+                die(f"'{sheet}' 시트 보호를 풀지 못했어요. 암호를 걸었다면 풀고 다시 실행해 주세요.")
+        try:
+            yield
+        finally:
+            if locked:
+                api.Protect()
+
     def write(self, sheet: str, addr: str, rows: list[list]) -> None:
         # 범위에 값 쓰기
-        self.sheets[sheet].range(addr).value = rows
+        with self._unlocked(sheet):
+            self.sheets[sheet].range(addr).value = rows
 
     def date_format(self, sheet: str, addr: str, fmt: str) -> None:
         # 칸 표시 형식 지정 (보이는 모양만 바꿈), 안 되면 그냥 넘어감
         try:
-            self.sheets[sheet].range(addr).number_format = fmt
+            with self._unlocked(sheet):
+                self.sheets[sheet].range(addr).number_format = fmt
         except Exception:
             pass
 
@@ -204,15 +229,11 @@ class ExcelBook:
             print(f"\n⚠ 엑셀 백업이 안 됐어요: {e}")
             answer = input("백업 없이 계속할까요? (y/N) ")
             if answer.strip().lower() not in ("y", "yes", "ㅛ"):
-                die(
-                    "백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요."
-                )
+                die("백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요.")
         # 이 파일 백업만: '이름_20261112-183005.xlsx' 모양만 정리
         # ('이름_2.xlsx'처럼 이름이 비슷한 다른 파일 백업은 안 건드림)
         digit = "[0-9]"
-        keep_recent(
-            bdir, f"{glob.escape(stem)}_{digit * 8}-{digit * 6}{glob.escape(ext)}"
-        )
+        keep_recent(bdir, f"{glob.escape(stem)}_{digit * 8}-{digit * 6}{glob.escape(ext)}")
 
     def save(self) -> None:
         # 저장이 실패해도 값은 이미 엑셀에 있으니, 멈추지 않고 Ctrl+S 안내
@@ -378,7 +399,9 @@ def push_sales(
     # 저장 후 다시 불러와서 정말 들어갔는지 확인
     after = quantities(web.quick_sheet(d))
     bad = [
-        it for it in ups if after.get((it["productId"], it["kind"])) != it["quantity"]
+        it
+        for it in ups
+        if after.get((it["productId"], it["kind"])) != it["quantity"]
     ]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
@@ -861,9 +884,7 @@ def run_update(book: ExcelBook) -> None:
     }
 
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
-    codes = {
-        text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)
-    }
+    codes = {text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)}
     if name:
         excel, problems = read_tu_sales(book, name, codes)
         for p in problems:
@@ -932,7 +953,10 @@ def prepare() -> None:
     print(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
     cmd = [sys.executable, "-m", "pip", "install", *missing]
     if subprocess.run(cmd).returncode != 0:
-        die("패키지 설치가 안 됐어요. " "인터넷 연결을 확인하고 다시 실행해 주세요.")
+        die(
+            "패키지 설치가 안 됐어요. "
+            "인터넷 연결을 확인하고 다시 실행해 주세요."
+        )
     # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
     # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
     print("✔ 패키지 설치 완료. 다시 시작해요\n")
