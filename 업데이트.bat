@@ -1,5 +1,4 @@
 @echo off & chcp 65001 >nul & (py -3.15 --version >nul 2>nul || (echo. & echo [X] Python 3.15 is not installed. & echo     Install it first, then run this file again: & echo       winget install 9NQ7512CXL7T & echo       py install 3.15 & echo. & pause & exit /b)) & py -3.15 -P -x "%~f0" %* & echo. & pause & goto :eof
-# 업데이트.bat 맨 윗줄: 파이썬 3.15가 있는지 확인하고, 있으면 이 파일을 3.15로 실행하는 명령 (지우지 마세요)
 # 업데이트: TU 판매 웹 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
 # 판매관리 엑셀을 연 채로 아무 때나 실행 (여러 번 눌러도 중복 없음)
 # 처음 실행 때 필요한 패키지를 알아서 설치함
@@ -47,12 +46,14 @@ LOG_FIRST, LOG_LAST = 3, 2002
 M_ROWS = M_LAST - M_FIRST + 1  # TU 품목 칸 수
 LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 
-# 엑셀 결제 → 웹 판매유형 (웹에 현금 칸이 없어 현금은 계좌이체로 합침)
-# 퍼카결제·위탁(웹 화면 이름 '반품처리')은 안 쓰고, 웹에 있어도 건드리지 않음
-KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "계좌이체"}
+# 엑셀 결제 → 웹 판매유형 (웹에 현금 칸이 없어 현금은 퍼카결제로)
+# 위탁(웹 화면 이름 '반품처리')은 안 쓰고, 웹에 있어도 건드리지 않음
+KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "퍼카결제"}
+# 퍼카결제는 웹에서 손으로 넣는 경우가 있어 웹이 많아도 줄이지 않고 경고만
+FCARD = "퍼카결제"
 RETURN_KIND = "위탁"  # 웹 화면에는 '반품처리'로 보임
 # 웹 판매는 이 날짜(11월 18일 포함)부터만 올림. 11월 17일까지 기록은 절대 안 바꿈
-# (현금→계좌이체로 바뀌기 전 기록 보호)
+# (결제 방식이 바뀌기 전 기록 보호)
 WEB_EDIT_FROM = dt.date(2026, 11, 18)
 WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 17일
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
@@ -290,7 +291,7 @@ class ExcelBook:
 
 # 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 웹 판매유형)별로 합산
 # 품목·결제·수량이 이상해 건너뛴 줄이 있으면 unsure=True (그 판매가 빠진 합계라 웹을 줄이면 안 됨)
-# 예) 카드 2 + 이체 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'계좌이체'): 2}
+# 예) 카드 2 + 이체 1 + 현금 1 → {(PK005,'카드결제'): 2, (PK005,'계좌이체'): 1, (PK005,'퍼카결제'): 1}
 def read_tu_sales(
     book: ExcelBook, sheet: str, codes: dict[str, str]
 ) -> tuple[dict[tuple[str, str], int], list[str], bool]:
@@ -364,7 +365,7 @@ def push_sales(
     # 엑셀에서 지우거나 줄인 판매는 웹에서도 줄임. 단, 건너뛴 줄이 있거나
     # 시트 TU 표가 통째로 비어 있으면(다른 시트에 입력 등) 줄이지 않고 '확인 필요'만
     can_reduce = not unsure and bool(excel)
-    ups, cut_rows, adds, checks, same = [], [], 0, 0, 0
+    ups, cut_rows, fc_more, adds, checks, same = [], [], [], 0, 0, 0
     keys = sorted(set(excel) | set(webq), key=lambda k: (label(k[0]), k[1]))
     nw = max([width("품목")] + [width(label(k[0])) for k in keys])
     print(f"\n[웹 판매 비교] {d}")
@@ -376,6 +377,9 @@ def push_sales(
         if e == w:
             same += 1
             print(row + " → 완료")
+        elif e < w and k[1] == FCARD:  # 웹에서 손으로 넣은 퍼카결제일 수 있음
+            fc_more.append(f"{label(k[0])}: 엑셀 현금 {e} · 웹 퍼카결제 {w}")
+            print(row + " ⚠ 웹이 많음")
         elif e < w and not (can_reduce and k[0] in names):
             # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
@@ -388,7 +392,17 @@ def push_sales(
             else:
                 cut_rows.append(f"{label(k[0])} {k[1]} {w}→{e}")
                 print(row + " → 줄임")
-    print(f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}")
+    print(
+        f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}"
+        + (f" · 퍼카결제 웹이 많음 {len(fc_more)}" if fc_more else "")
+    )
+    if fc_more:
+        print("\n" + "!" * 50)
+        print("⚠ 웹 퍼카결제가 엑셀(TU 표 결제 '현금')보다 많아요. 웹은 줄이지 않았어요.")
+        for line in fc_more:
+            print(f"   {line}")
+        print("  웹에서 손으로 넣은 게 맞는지, 엑셀에 현금 판매를 빠뜨리지 않았는지 확인하세요.")
+        print("!" * 50)
     if checks:
         if unsure:
             why = "위 건너뛴 줄"
@@ -398,10 +412,10 @@ def push_sales(
             why = "TU 품목 시트에 없는 웹 품목"
         print(f"⚠ {why} 때문에 웹을 줄이지 않았어요. 엑셀을 고치고 다시 실행하세요.")
     if returns:
-        # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 계좌이체와 두 번 잡힘
+        # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 퍼카결제와 두 번 잡힘
         print(
             f"⚠ 웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠. "
-            "예전 프로그램이 현금을 올린 기록이면 계좌이체와 두 번 잡히니 "
+            "예전 프로그램이 현금을 올린 기록이면 퍼카결제와 두 번 잡히니 "
             "웹에서 먼저 고친 뒤 저장하세요"
         )
     if not ups:
@@ -478,7 +492,7 @@ def push_sales(
     ]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
-    # 안 보낸 칸(반품처리·퍼카결제 포함)이 바뀌지 않았는지도 확인
+    # 안 보낸 칸(반품처리·입고 포함)이 바뀌지 않았는지도 확인
     # (웹이 '그날 목록 전체'나 품목 단위로 덮어쓰는 방식으로 바뀌면 여기서 잡힘)
     sent = {(it["productId"], it["kind"]) for it in ups}
     lost = [
