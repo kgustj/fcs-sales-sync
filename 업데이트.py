@@ -50,10 +50,10 @@ LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 # 위탁(웹 화면 이름 '반품처리')은 안 쓰고, 웹에 있어도 건드리지 않음
 KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "퍼카결제"}
 # 퍼카결제는 웹에서 손으로 넣는 경우가 있어 웹이 많아도 줄이지 않고 경고만
-FCARD = "퍼카결제"
+FCARD = KIND["현금"]
 RETURN_KIND = "위탁"  # 웹 화면에는 '반품처리'로 보임
 # 웹 판매는 이 날짜(11월 18일 포함)부터만 올림. 11월 17일까지 기록은 절대 안 바꿈
-# (결제 방식이 바뀌기 전 기록 보호)
+# (현금을 위탁으로 올리던 때 기록 보호)
 WEB_EDIT_FROM = dt.date(2026, 11, 18)
 WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 17일
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
@@ -240,7 +240,7 @@ class ExcelBook:
                     try:
                         api.Protect()
                     except Exception:
-                        print(f"\n⚠ '{sheet}' 시트 보호가 풀린 채예요. 검토 → 시트 보호로 다시 잠가 주세요.")
+                        print(f"⚠ '{sheet}' 시트 보호가 풀린 채예요. 검토 → 시트 보호로 다시 잠가 주세요.")
 
     def write(self, sheet: str, addr: str, rows: list[list]) -> None:
         # 범위에 값 쓰기
@@ -264,7 +264,7 @@ class ExcelBook:
             shutil.copy2(self.path, bdir / f"{stem}_{stamp()}{ext}")
         except Exception as e:
             # 원드라이브에서 연 파일·디스크 꽉 참 등. 백업 없이 바꾸면 되돌릴 수 없음
-            print(f"\n⚠ 엑셀 백업이 안 됐어요: {e}")
+            print(f"⚠ 엑셀 백업이 안 됐어요: {e}")
             answer = input("백업 없이 계속할까요? (y/N) ")
             if answer.strip().lower() not in ("y", "yes", "ㅛ"):
                 die("백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요.")
@@ -280,12 +280,8 @@ class ExcelBook:
             print(f"✔ 엑셀 저장: {self.wb.name}")
         except Exception:
             print(
-                "\n⚠ 엑셀 자동 저장이 안 됐어요. "
-                "값은 다 들어가 있으니 엑셀에서 Ctrl+S로 직접 저장해 주세요."
-            )
-            print(
-                "(읽기 전용·보호된 보기이거나, "
-                "다운로드·메일에서 바로 연 파일이면 저장이 막혀요)"
+                "⚠ 엑셀 자동 저장이 안 됐어요. 값은 다 들어가 있으니 엑셀에서 Ctrl+S로 직접 저장해 주세요 "
+                "(읽기 전용·보호된 보기이거나, 다운로드·메일에서 바로 연 파일이면 저장이 막혀요)."
             )
 
 
@@ -378,10 +374,15 @@ def push_sales(
             same += 1
             print(row + " → 완료")
         elif e < w and k[1] == FCARD:  # 웹에서 손으로 넣은 퍼카결제일 수 있음
-            fc_more.append(f"{label(k[0])}: 엑셀 현금 {e} · 웹 퍼카결제 {w}")
+            fc_more.append(f"{label(k[0])} 엑셀 현금 {e}·웹 퍼카결제 {w}")
             print(row + " ⚠ 웹이 많음")
         elif e < w and not (can_reduce and k[0] in names):
             # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
+            checks += 1
+            print(row + " ⚠ 확인 필요")
+        elif k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0):
+            # 11/20 전 프로그램은 현금을 계좌이체로 올렸음. 그 계좌이체를 못 줄이는데 퍼카결제만
+            # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (11월이 지나면 지워도 됨)
             checks += 1
             print(row + " ⚠ 확인 필요")
         else:
@@ -392,17 +393,12 @@ def push_sales(
             else:
                 cut_rows.append(f"{label(k[0])} {k[1]} {w}→{e}")
                 print(row + " → 줄임")
-    print(
-        f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}"
-        + (f" · 퍼카결제 웹이 많음 {len(fc_more)}" if fc_more else "")
-    )
+    print(f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}")
     if fc_more:
-        print("\n" + "!" * 50)
-        print("⚠ 웹 퍼카결제가 엑셀(TU 표 결제 '현금')보다 많아요. 웹은 줄이지 않았어요.")
-        for line in fc_more:
-            print(f"   {line}")
-        print("  웹에서 손으로 넣은 게 맞는지, 엑셀에 현금 판매를 빠뜨리지 않았는지 확인하세요.")
-        print("!" * 50)
+        print(
+            f"⚠ 웹 퍼카결제가 엑셀 현금보다 많아 줄이지 않았어요 ({', '.join(fc_more)}). "
+            "웹에서 손으로 넣은 게 맞는지, 엑셀에 현금 판매를 빠뜨리지 않았는지 확인하세요."
+        )
     if checks:
         if unsure:
             why = "위 건너뛴 줄"
@@ -421,11 +417,11 @@ def push_sales(
     if not ups:
         return
     if d > dt.date.today():  # 연도가 잘못 잡힌 시트 (예: 내년에 남아 있는 '11월17일')
-        print(f"ℹ {d} 은 아직 안 온 날짜라 웹에 올리지 않아요.")
+        print(f"⚠ {d} 은 아직 안 온 날짜라 웹에 올리지 않아요.")
         return
     if d < WEB_EDIT_FROM:  # 비교표만 보여주고 저장은 안 함
         print(
-            f"ℹ 웹 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
+            f"⚠ 웹 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
             f"{md(WEB_LOCKED_UNTIL)}까지 기록은 바꾸지 않아요 (웹에서 직접 확인)."
         )
         return
