@@ -149,9 +149,17 @@ def sheet_date(title: str | None, today: dt.date) -> dt.date | None:
 PROTECT_ALLOW = [
     f"Allow{n}"
     for n in (
-        "FormattingCells", "FormattingColumns", "FormattingRows",
-        "InsertingColumns", "InsertingRows", "InsertingHyperlinks",
-        "DeletingColumns", "DeletingRows", "Sorting", "Filtering", "UsingPivotTables",
+        "FormattingCells",
+        "FormattingColumns",
+        "FormattingRows",
+        "InsertingColumns",
+        "InsertingRows",
+        "InsertingHyperlinks",
+        "DeletingColumns",
+        "DeletingRows",
+        "Sorting",
+        "Filtering",
+        "UsingPivotTables",
     )
 ]
 
@@ -162,22 +170,11 @@ class ExcelBook:
         import xlwings as xw
 
         # 열린 파일 중 'TU 품목' 시트가 있는 것 찾기
-        cands = [
-            b
-            for app in xw.apps
-            for b in app.books
-            if TU_ITEMS in [s.name for s in b.sheets]
-        ]
+        cands = [b for app in xw.apps for b in app.books if TU_ITEMS in [s.name for s in b.sheets]]
         if not cands:
-            die(
-                "판매관리 엑셀이 열려 있지 않아요. "
-                "파일을 열고 다시 실행해 주세요."
-            )
+            die("판매관리 엑셀이 열려 있지 않아요. 파일을 열고 다시 실행해 주세요.")
         if len(cands) > 1:
-            die(
-                "판매관리 엑셀이 여러 개 열려 있어요. "
-                "하나만 열어 두고 다시 실행해 주세요."
-            )
+            die("판매관리 엑셀이 여러 개 열려 있어요. 하나만 열어 두고 다시 실행해 주세요.")
         self.wb = cands[0]
         self.path = Path(self.wb.fullname)
         # 시트 이름 목록·시트 객체는 한 번만 가져옴 (엑셀 왕복 줄이기)
@@ -380,7 +377,9 @@ def push_sales(
             # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
             print(row + " ⚠ 확인 필요")
-        elif k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0):
+        elif (
+            k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0)
+        ):
             # 11/20 전 프로그램은 현금을 계좌이체로 올렸음. 그 계좌이체를 못 줄이는데 퍼카결제만
             # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (11월이 지나면 지워도 됨)
             checks += 1
@@ -460,10 +459,7 @@ def push_sales(
         if q.get("monthClosed") or (q.get("closing") or {}).get("closed"):
             die(f"그사이 웹에서 {d} 이 마감됐어요. 판매 저장을 멈췄어요.")
         if quantities(q) != expect:
-            die(
-                "비교한 뒤에 웹 판매가 바뀌었어요 (다른 사람이 수정 중). "
-                "덮어쓰지 않고 멈췄어요. 다시 실행해 주세요."
-            )
+            die("비교한 뒤에 웹 판매가 바뀌었어요 (다른 사람이 수정 중). 덮어쓰지 않고 멈췄어요. 다시 실행해 주세요.")
         web.post(
             "quick-sheet",
             {
@@ -481,11 +477,7 @@ def push_sales(
 
     # 저장 후 다시 불러와서 정말 들어갔는지 확인
     after = quantities(web.quick_sheet(d))
-    bad = [
-        it
-        for it in ups
-        if after.get((it["productId"], it["kind"]), 0) != it["quantity"]
-    ]
+    bad = [it for it in ups if after.get((it["productId"], it["kind"]), 0) != it["quantity"]]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
     # 안 보낸 칸(반품처리·입고 포함)이 바뀌지 않았는지도 확인
@@ -497,10 +489,7 @@ def push_sales(
         if k not in sent and after.get(k, 0) != before.get(k, 0)
     ]
     if lost:
-        die(
-            f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: "
-            f"{', '.join(lost)}\n  저장 전 상태: {snap}"
-        )
+        die(f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: {', '.join(lost)}\n  저장 전 상태: {snap}")
     print(f"✔ 웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로)")
 
 
@@ -544,11 +533,7 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
     # (이미 고정된 지난 시트는 읽기 한 번으로 끝남)
     forms = book.formulas(sheet, f"B{FIRST}:O{LAST}")
     cols_ia = [(col_index(c["item"]), col_index(c["amt"])) for c in (FCS, TU)]
-    if not any(
-        text(rf[ii]) and str(rf[ia]).startswith("=")
-        for rf in forms
-        for ii, ia in cols_ia
-    ):
+    if not any(text(rf[ii]) and str(rf[ia]).startswith("=") for rf in forms for ii, ia in cols_ia):
         return 0
     vals = book.read(sheet, f"B{FIRST}:O{LAST}")
     total = 0
@@ -707,9 +692,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
     # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
     new_items = [
-        (n, price_by_name[n])
-        for n in added
-        if base_name(n) is None and isinstance(price_by_name[n], (int, float))
+        (n, price_by_name[n]) for n in added if base_name(n) is None and isinstance(price_by_name[n], (int, float))
     ]
     return TuPlan(rows, changed, added, gone, new_items)
 
@@ -718,10 +701,7 @@ def write_tu_items(book: ExcelBook, plan: TuPlan) -> None:
     rows, changed, added = plan.rows, plan.changed, plan.added
     # 시트에 쓰기 (B 분류·C 품목명·D 단가·E 특가·F 재고·G 품목코드)
     # 특가는 직원이 쓴 값 그대로 (줄 순서가 바뀌어도 그 품목을 따라감)
-    out = [
-        [r["cat"], r["name"], r["price"], r["special"], r["stock"], r["code"]]
-        for r in rows
-    ]
+    out = [[r["cat"], r["name"], r["price"], r["special"], r["stock"], r["code"]] for r in rows]
     out += [[None] * 6] * (M_ROWS - len(out))
     book.write(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}", out)
 
@@ -759,15 +739,9 @@ def log_price_changes(
 ) -> None:
     if not changed and not added:
         return
-    new = [[now, n, o, g] for n, o, g in changed] + [
-        [now, n, None, g] for n, g in added
-    ]
+    new = [[now, n, o, g] for n, o, g in changed] + [[now, n, None, g] for n, g in added]
     new.sort(key=lambda r: order.get(r[1], len(order)))
-    old = [
-        r
-        for r in book.read(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}")
-        if any(v not in (None, "") for v in r)
-    ]
+    old = [r for r in book.read(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}") if any(v not in (None, "") for v in r)]
     rows = (new + old)[:LOG_ROWS]
     rows += [[None] * 4] * (LOG_ROWS - len(rows))
     book.write(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}", rows)
@@ -791,10 +765,7 @@ class Web:
             self._launch(headless=False)
             page = self._page()
             page.goto(BASE)
-            print(
-                "\n▶ 열린 브라우저 창에서 로그인해 주세요. "
-                "로그인되면 자동으로 계속돼요 (최대 5분)."
-            )
+            print("\n▶ 열린 브라우저 창에서 로그인해 주세요. 로그인되면 자동으로 계속돼요 (최대 5분).")
             try:
                 for _ in range(150):
                     page.wait_for_timeout(2000)
@@ -889,10 +860,7 @@ class Web:
                 ],
             )
         except Exception:
-            die(
-                "저장 중에 웹 연결이 끊겼어요. 다시 실행하면 "
-                "이미 저장된 건 '완료'로 나오고 남은 것만 올라가요."
-            )
+            die("저장 중에 웹 연결이 끊겼어요. 다시 실행하면 이미 저장된 건 '완료'로 나오고 남은 것만 올라가요.")
         try:
             data = json.loads(r["text"])
         except Exception:
@@ -917,16 +885,10 @@ class Web:
 # 전체 순서 (아무 때나 실행해도 됨)
 def dated_sheets(book: ExcelBook, today: dt.date) -> dict[str, dt.date]:
     # 날짜 시트만 {시트 이름: 날짜} ('11월13일', '11월 13일' 모두)
-    return {
-        name: d
-        for name in book.sheet_names()
-        if (d := sheet_date(name, today)) is not None
-    }
+    return {name: d for name in book.sheet_names() if (d := sheet_date(name, today)) is not None}
 
 
-def pick_sheet(
-    book: ExcelBook, dated: dict[str, dt.date], today: dt.date
-) -> tuple[str, dt.date] | tuple[None, None]:
+def pick_sheet(book: ExcelBook, dated: dict[str, dt.date], today: dt.date) -> tuple[str, dt.date] | tuple[None, None]:
     # 판매를 올릴 날짜 시트: 보고 있는 날짜 시트 → 없으면 오늘 날짜 시트 → 없으면 None
     # 시트를 미리 만들어 두니, 보고 있는 시트가 오늘이 아니면 물어봄 (어제 시트를 띄워 둔 경우)
     name = book.active_name()
@@ -968,10 +930,7 @@ def run_update(book: ExcelBook) -> None:
     prices = {
         "FCS": price_table(book.read(FCS_ITEMS, f"C{M_FIRST}:D{M_LAST}")),
         # 금액 고정용 단가: 특가가 숫자면 특가, 아니면 단가 (엑셀 금액 수식과 같게)
-        "TU": price_table(
-            (c, sp if isinstance(sp, (int, float)) else p)
-            for _b, c, p, sp, _e, _g in tu_raw
-        ),
+        "TU": price_table((c, sp if isinstance(sp, (int, float)) else p) for _b, c, p, sp, _e, _g in tu_raw),
     }
 
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
@@ -1028,11 +987,7 @@ def chrome_installed() -> bool:
         os.environ.get("ProgramFiles(x86)"),
         os.environ.get("LOCALAPPDATA"),
     ]
-    return any(
-        (Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe").exists()
-        for base in bases
-        if base
-    )
+    return any((Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe").exists() for base in bases if base)
 
 
 def installed(pkg: str) -> str | None:
@@ -1054,10 +1009,7 @@ def prepare() -> None:
     print(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
     cmd = [sys.executable, "-m", "pip", "install", *missing]
     if subprocess.run(cmd).returncode != 0:
-        die(
-            "패키지 설치가 안 됐어요. "
-            "인터넷 연결을 확인하고 다시 실행해 주세요."
-        )
+        die("패키지 설치가 안 됐어요. 인터넷 연결을 확인하고 다시 실행해 주세요.")
     # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
     # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
     print("✔ 패키지 설치 완료. 다시 시작해요\n")
@@ -1076,10 +1028,7 @@ def main() -> None:
         # 칸을 입력하는 중이면 엑셀이 프로그램 요청을 거절함 (com_error)
         if "com_error" not in type(e).__name__:
             raise
-        die(
-            "엑셀이 바빠서 응답하지 않아요. 칸을 입력하는 중이면 Enter나 Esc를 "
-            "누르고 다시 실행해 주세요."
-        )
+        die("엑셀이 바빠서 응답하지 않아요. 칸을 입력하는 중이면 Enter나 Esc를 누르고 다시 실행해 주세요.")
 
 
 if __name__ == "__main__":
