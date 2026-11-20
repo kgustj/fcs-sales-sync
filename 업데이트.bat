@@ -45,7 +45,7 @@ TU_HEADER = ["분류", "품목명", "단가", "특가", "재고", "품목코드"
 # 단가 변경: B 일시·C 품목·D 이전·E 새 단가 (3~2002행, 최신이 위), E1 갱신
 M_FIRST, M_LAST = 3, 202  # FCS·TU 품목 200줄
 LOG_FIRST, LOG_LAST = 3, 2002
-M_ROWS = M_LAST - M_FIRST + 1  # TU 품목 칸 수
+M_ROWS = M_LAST - M_FIRST + 1  # FCS·TU 품목 칸 수
 LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 
 # 엑셀 결제 → 웹 판매유형 (웹에 현금 칸이 없어 현금은 퍼카결제로)
@@ -94,9 +94,19 @@ def text(v) -> str:
     return str(v).strip()
 
 
+def is_number(v) -> bool:
+    # 숫자인지 (True/False는 숫자로 안 봄)
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
 def num(v) -> int | float:
     # 숫자면 그대로, 아니면 0
-    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+    return v if is_number(v) else 0
+
+
+def ask_yes(prompt: str) -> bool:
+    # y를 눌러야만 진행 (그냥 엔터면 아니오)
+    return input(prompt).strip().lower() in ("y", "yes", "ㅛ")
 
 
 def md(d: dt.date) -> str:
@@ -264,8 +274,7 @@ class ExcelBook:
         except Exception as e:
             # 원드라이브에서 연 파일·디스크 꽉 참 등. 백업 없이 바꾸면 되돌릴 수 없음
             print(f"⚠ 엑셀 백업이 안 됐어요: {e}")
-            answer = input("백업 없이 계속할까요? (y/N) ")
-            if answer.strip().lower() not in ("y", "yes", "ㅛ"):
+            if not ask_yes("백업 없이 계속할까요? (y/N) "):
                 die("백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요.")
         # 이 파일 백업만: '이름_20261112-183005.xlsx' 모양만 정리
         # ('이름_2.xlsx'처럼 이름이 비슷한 다른 파일 백업은 안 건드림)
@@ -302,20 +311,20 @@ def read_tu_sales(
             problems.append(f"{x}행 '{item}': 표({LAST}행) 아래에 있음 → 표 안으로 옮겨 주세요")
             unsure = True
             continue
-        if not pay and isinstance(amt, (int, float)) and amt == 0:
-            continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
         code = codes.get(item)
         if not code:  # 이름 오타·웹에 없는 품목 (엑셀에서도 빨간색)
             problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드 없음 → 웹에 안 올림")
             unsure = True  # 이 판매가 빠진 합계라 웹을 줄이면 안 됨
             continue
+        if not pay and is_number(amt) and amt == 0:
+            continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
         if pay not in KIND:
             problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뜀")
             unsure = True
             continue
         if qty == 0:
             continue  # 수량 0 = 판매 취소 (웹에서도 빠짐)
-        if not isinstance(qty, (int, float)) or qty < 0 or qty != int(qty):
+        if not is_number(qty) or qty < 0 or qty != int(qty):
             problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뜀")
             unsure = True
             continue
@@ -383,7 +392,7 @@ def push_sales(
             k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0)
         ):
             # 11/20 전 프로그램은 현금을 계좌이체로 올렸음. 그 계좌이체를 못 줄이는데 퍼카결제만
-            # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (11월이 지나면 지워도 됨)
+            # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (TODO 2026-12-01 이후 지워도 됨)
             checks += 1
             print(row + " ⚠ 확인 필요")
         else:
@@ -407,7 +416,7 @@ def push_sales(
             why = "이 시트 TU 표가 비어 있음"
         else:
             why = "TU 품목 시트에 없는 웹 품목"
-        print(f"⚠ {why} 때문에 웹을 줄이지 않았어요. 엑셀을 고치고 다시 실행하세요.")
+        print(f"⚠ {why} 때문에 '확인 필요' 줄은 웹에 저장하지 않았어요. 엑셀을 고치고 다시 실행하세요.")
     if returns:
         # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 퍼카결제와 두 번 잡힘
         print(
@@ -430,8 +439,7 @@ def push_sales(
     # y를 눌러야만 저장 (그냥 엔터면 건너뜀)
     if cut_rows:  # 실수로 y를 누르지 않게 줄어드는 판매를 한 번 더 보여줌
         print("⚠ 웹에서 줄어드는 판매: " + ", ".join(cut_rows))
-    answer = input(f"\n웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) ")
-    if answer.strip().lower() not in ("y", "yes", "ㅛ"):
+    if not ask_yes(f"\n웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) "):
         print("판매 저장은 건너뛰었어요.")
         return
 
@@ -560,12 +568,14 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
         for rv, rf in zip(vals, forms, strict=True):
             item, qty, v, fm = text(rv[ii]), rv[iq], rv[ia], rf[ia]
             is_f = isinstance(fm, str) and fm.startswith("=")
-            if is_f and item:  # 입력된 줄의 수식 → 숫자
-                if not isinstance(v, (int, float)):
-                    v = num(qty) * prices[table].get(item, 0)
+            # 입력된 줄의 수식 → 숫자. 목록에 없는 품목(오타·새 품목)이나 수량 빈칸은
+            # 0으로 굳으면 나중에 고쳐도 안 돌아와서 수식 그대로 둠
+            if is_f and item in prices[table] and num(qty) > 0:
+                if not is_number(v):
+                    v = num(qty) * prices[table][item]
                 out.append([v])
                 n += 1
-            else:  # 빈 줄 수식·직접 쓴 숫자·빈칸은 그대로
+            else:  # 빈 줄·위 경우의 수식, 직접 쓴 숫자, 빈칸은 그대로
                 out.append([fm if is_f else v])
         if n:
             col = cols["amt"]
@@ -623,9 +633,6 @@ def clean_products(state: dict) -> tuple[list[dict], list[str]]:
     # 웹 품목을 엑셀에 쓰기 전에 검사 (사이트가 이상한 값을 줘도 엑셀이 안 망가지게)
     # 글자가 = + - @ 로 시작하면 엑셀이 수식으로 받아들여서 그 품목은 건너뜀
     # 단가·재고가 숫자가 아니면 단가는 없음, 재고는 0으로 봄
-    def is_number(v) -> bool:
-        return isinstance(v, (int, float)) and not isinstance(v, bool)
-
     def bad_text(v) -> bool:
         v = "" if v is None else str(v)
         return v[:1] in ("=", "+", "-", "@") or any(ord(c) < 32 for c in v)
@@ -702,7 +709,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     price_by_name = {r["name"]: r["price"] for r in rows}
     for r in rows:
         derived = base_name(r["name"])
-        if derived and isinstance(price_by_name.get(derived[0]), (int, float)):
+        if derived and is_number(price_by_name.get(derived[0])):
             r["price"] = price_by_name[derived[0]] - derived[1]
 
     if len(rows) > M_ROWS:
@@ -710,19 +717,18 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     rows.sort(key=lambda r: (*product_key(r), r["name"]))
     # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
     # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
-    new_items = [
-        (n, price_by_name[n]) for n in added if base_name(n) is None and isinstance(price_by_name[n], (int, float))
-    ]
+    new_items = [(n, price_by_name[n]) for n in added if base_name(n) is None and is_number(price_by_name[n])]
     return TuPlan(rows, changed, added, gone, new_items)
 
 
-def write_tu_items(book: ExcelBook, plan: TuPlan) -> None:
+def write_tu_items(book: ExcelBook, plan: TuPlan, before: list[list]) -> None:
     rows, changed, added = plan.rows, plan.changed, plan.added
     # 시트에 쓰기 (B 분류·C 품목명·D 단가·E 특가·F 재고·G 품목코드)
     # 특가는 직원이 쓴 값 그대로 (줄 순서가 바뀌어도 그 품목을 따라감)
     out = [[r["cat"], r["name"], r["price"], r["special"], r["stock"], r["code"]] for r in rows]
     out += [[None] * 6] * (M_ROWS - len(out))
-    book.write(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}", out)
+    if out != before:  # 바뀐 게 없으면 안 씀 (쓰면 날짜 시트 금액 수식이 전부 다시 계산됨)
+        book.write(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}", out)
 
     # 갱신 시각 (TU 품목·단가 변경 E1): E1:F1이 합쳐져 있어 시간까지 보임
     now = dt.datetime.now().replace(second=0, microsecond=0)
@@ -735,7 +741,7 @@ def write_tu_items(book: ExcelBook, plan: TuPlan) -> None:
     print(f"\n[TU 품목] 재고 있는 품목 {in_stock}개 · 전체 {len(rows)}개")
     nw = max(map(width, [n for n, *_ in changed] + added), default=0)
     for n, o, g in changed:
-        old = f"{o:,.0f}" if isinstance(o, (int, float)) else "-"
+        old = f"{o:,.0f}" if is_number(o) else "-"
         print(f"단가 변경    {pad(n, nw)}  {old:>10} → {g:>10,.0f}")
     for n in added:
         print(f"신상품 추가  {n}")
@@ -760,7 +766,7 @@ def log_price_changes(
         return
     new = [[now, n, o, g] for n, o, g in changed] + [[now, n, None, g] for n, g in added]
     new.sort(key=lambda r: order.get(r[1], len(order)))
-    old = [r for r in book.read(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}") if any(v not in (None, "") for v in r)]
+    old = [r for r in book.read(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}") if any(text(v) for v in r)]
     rows = (new + old)[:LOG_ROWS]
     rows += [[None] * 4] * (LOG_ROWS - len(rows))
     book.write(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}", rows)
@@ -888,7 +894,7 @@ class Web:
         if not isinstance(data, dict):  # 글자만 온 응답
             data = {}
         if not r["ok"]:
-            msg = data.get("error") or data.get("message") or str(r["status"])
+            msg = str(data.get("error") or data.get("message") or r["status"])
             if r["status"] == 409:
                 msg += (
                     " — 다른 사람이 동시에 고쳤거나, 그날 기준 웹 재고가 모자라요. "
@@ -915,11 +921,9 @@ def pick_sheet(book: ExcelBook, dated: dict[str, dt.date], today: dt.date) -> tu
     if name in dated:
         if dated[name] == today:
             return name, dated[name]
-        answer = input(
-            f"\n오늘은 {md(today)}인데 '{name}' 시트를 보고 있어요. "
-            f"'{name}' 시트로 할까요? (y/N, 엔터면 오늘 시트) "
-        )
-        if answer.strip().lower() in ("y", "yes", "ㅛ"):
+        if ask_yes(
+            f"\n오늘은 {md(today)}인데 '{name}' 시트를 보고 있어요. '{name}' 시트로 할까요? (y/N, 엔터면 오늘 시트) "
+        ):
             return name, dated[name]
     for name, d in dated.items():
         if d == today:
@@ -944,14 +948,14 @@ def run_update(book: ExcelBook) -> None:
             "특가 칸이 있는 새 엑셀 양식인지(단가·특가·재고 순) 확인해 주세요."
         )
 
-    # 품목 시트는 여기서 한 번씩만 읽음 (TU: B 분류·C 품목명·D 단가·E 특가·F 재고·G 코드, FCS: B~D)
-    # TU 품목은 마지막 갱신 전까지 바뀌지 않아서 같은 값을 계속 씀
+    # 품목 시트 읽기 (TU: B 분류·C 품목명·D 단가·E 특가·F 재고·G 코드, FCS: B~D)
+    # (TU 품목은 갱신 직전에 한 번 더 읽음)
     tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
     fcs_raw = sort_fcs_items(book, book.read(FCS_ITEMS, f"B{M_FIRST}:D{M_LAST}"))
     prices = {
         "FCS": price_table((c, p) for _b, c, p in fcs_raw),
         # 금액 고정용 단가: 특가가 숫자면 특가, 아니면 단가 (엑셀 금액 수식과 같게)
-        "TU": price_table((c, sp if isinstance(sp, (int, float)) else p) for _b, c, p, sp, _e, _g in tu_raw),
+        "TU": price_table((c, sp if is_number(sp) else p) for _b, c, p, sp, _e, _g in tu_raw),
     }
 
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
@@ -998,7 +1002,9 @@ def run_update(book: ExcelBook) -> None:
         if n:
             print(f"[금액 고정] {sheet} 시트 {n}줄을 숫자로 바꿈")
 
-    write_tu_items(book, plan_tu_items(tu_raw, {"products": products}))
+    # 판매 저장을 묻는 동안 직원이 특가 등을 고쳤을 수 있어 쓰기 직전에 다시 읽음
+    tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
+    write_tu_items(book, plan_tu_items(tu_raw, {"products": products}), tu_raw)
     print("\n→ TU 품목 시트 재고와 진열대 실셈을 맞춰 보세요.")
 
 
@@ -1051,7 +1057,7 @@ def main() -> None:
         # 칸을 입력하는 중이면 엑셀이 프로그램 요청을 거절함 (com_error)
         if "com_error" not in type(e).__name__:
             raise
-        die("엑셀이 바빠서 응답하지 않아요. 칸을 입력하는 중이면 Enter나 Esc를 누르고 다시 실행해 주세요.")
+        die(f"엑셀이 응답하지 않아요 ({e}). 칸을 입력하는 중이면 Enter나 Esc를 누르고 다시 실행해 주세요.")
 
 
 if __name__ == "__main__":
