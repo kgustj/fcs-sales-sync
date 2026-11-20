@@ -74,6 +74,8 @@ GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
 CONDITIONS = ["슈링크", "논슈링크", "테이프", "테이프컷"]
 # 이름순 비교 때 빼는 앞부분 (긴 것부터): '드래곤볼 FB09'와 'FB05'가 FB 순서로 섞이게
 NAME_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 ", "북미 "]
+# FCS 품목 정렬: 이 분류 순서(목록에 없는 분류는 맨 뒤) → 분류 안에서는 품목명순
+FCS_GROUPS = ["오리파", "일판 포켓몬", "중판 포켓몬", "한판 포켓몬", "기타 박스", "용품", "직접입력"]
 
 
 # 작은 도구 함수들
@@ -507,6 +509,21 @@ def save_web_snapshot(d: dt.date, q: dict) -> Path:
 # 대상 시트와 지난 날짜 시트 모두
 # (수량을 고칠 땐 금액도 직접 고치기)
 # 직접 쓴 금액(싱글카드·할인·서비스)과 빈 줄 수식은 그대로 둠
+def sort_fcs_items(book: ExcelBook, raw: list[list]) -> list[list]:
+    # FCS 품목(B 분류·C 품목명·D 판매가)을 정렬해서 돌려줌. 순서가 이미 맞으면 엑셀에 안 씀
+    def key(r: list) -> tuple:
+        cat = text(r[0])
+        group = FCS_GROUPS.index(cat) if cat in FCS_GROUPS else len(FCS_GROUPS)
+        return group, text(r[1]).casefold()
+
+    rows = sorted((r for r in raw if any(text(v) for v in r)), key=key)
+    rows += [[None] * 3] * (M_ROWS - len(rows))
+    if rows != raw:
+        book.write(FCS_ITEMS, f"B{M_FIRST}:D{M_LAST}", rows)
+        print(f"[{FCS_ITEMS}] 분류·품목명 순으로 정렬했어요")
+    return rows
+
+
 def price_table(rows) -> dict[str, int | float]:
     # 품목 시트의 (품목명, 가격) 줄들 → {품목명: 가격}
     return {text(n): num(p) for n, p in rows if text(n)}
@@ -927,11 +944,12 @@ def run_update(book: ExcelBook) -> None:
             "특가 칸이 있는 새 엑셀 양식인지(단가·특가·재고 순) 확인해 주세요."
         )
 
-    # 품목 시트는 여기서 한 번씩만 읽음 (B 분류·C 품목명·D 단가·E 특가·F 재고·G 코드)
+    # 품목 시트는 여기서 한 번씩만 읽음 (TU: B 분류·C 품목명·D 단가·E 특가·F 재고·G 코드, FCS: B~D)
     # TU 품목은 마지막 갱신 전까지 바뀌지 않아서 같은 값을 계속 씀
     tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
+    fcs_raw = sort_fcs_items(book, book.read(FCS_ITEMS, f"B{M_FIRST}:D{M_LAST}"))
     prices = {
-        "FCS": price_table(book.read(FCS_ITEMS, f"C{M_FIRST}:D{M_LAST}")),
+        "FCS": price_table((c, p) for _b, c, p in fcs_raw),
         # 금액 고정용 단가: 특가가 숫자면 특가, 아니면 단가 (엑셀 금액 수식과 같게)
         "TU": price_table((c, sp if isinstance(sp, (int, float)) else p) for _b, c, p, sp, _e, _g in tu_raw),
     }
