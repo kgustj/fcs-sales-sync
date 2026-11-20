@@ -4,6 +4,7 @@
 # 처음 실행 때 필요한 패키지를 알아서 설치함
 import contextlib
 import datetime as dt
+import io
 import glob
 import importlib.metadata
 import json
@@ -20,7 +21,8 @@ from pathlib import Path
 from typing import NamedTuple, NoReturn
 
 # 검은 창(콘솔)에서 한글이 깨지지 않게
-sys.stdout.reconfigure(encoding="utf-8")
+if isinstance(sys.stdout, io.TextIOWrapper):
+    sys.stdout.reconfigure(encoding="utf-8")
 
 
 # 설정 — 엑셀 구조나 웹 주소가 바뀌면 여기만 고치면 됨
@@ -333,7 +335,7 @@ def quantities(q: dict) -> dict[tuple[str, str], int]:
 
 
 def push_sales(
-    web: Web,
+    web: "Web",  # 아래쪽에 정의된 클래스라 이름을 따옴표로
     d: dt.date,
     excel: dict[tuple[str, str], int],
     names: dict[str, str],
@@ -640,7 +642,8 @@ class TuPlan(NamedTuple):
 def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     # 엑셀에 쓰기 전에 새 TU 품목을 계산만 함 (금액 고정할 품목을 먼저 알기 위해)
     # raw = 지금 TU 품목 시트 B:G
-    rows = [
+    # 한 줄 = 품목 하나 (값이 글자·숫자·None 섞여 있어서 dict로만 표시)
+    rows: list[dict] = [
         dict(cat=text(b), name=text(c), price=d, stock=e, special=sp, code=text(g))
         for b, c, d, sp, e, g in raw
         if text(c)
@@ -652,13 +655,14 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     active = {p["id"]: p for p in state["products"] if not p.get("archivedAt")}
 
     changed, added = [], []
+    r: dict | None
     for code, p in active.items():
         r = by_code.get(code) or no_code.pop(display_name(p), None)
         is_new = r is None
-        if is_new:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
+        if r is None:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
             if p.get("priceGross") is None and not p.get("currentStock"):
                 continue  # 단가도 재고도 없으면 추가 안 함
-            r = dict(cat=category(p), name=display_name(p), price=None, special=None)
+            r = {"cat": category(p), "name": display_name(p), "price": None, "special": None}
             rows.append(r)
             added.append(r["name"])
         r["code"] = code
@@ -708,7 +712,7 @@ def write_tu_items(book: ExcelBook, plan: TuPlan) -> None:
     # 갱신 시각 (TU 품목·단가 변경 E1): E1:F1이 합쳐져 있어 시간까지 보임
     now = dt.datetime.now().replace(second=0, microsecond=0)
     for sh in (TU_ITEMS, PRICE_LOG):
-        book.write(sh, "E1", now)
+        book.write(sh, "E1", [[now]])  # 한 칸도 [[값]] 모양으로
         book.date_format(sh, "E1", "yyyy-mm-dd hh:mm")
 
     # 결과 안내
@@ -751,8 +755,9 @@ def log_price_changes(
 
 # 웹 접속: 전용 브라우저에 로그인 상태를 저장해 두고 사이트 API 호출
 class Web:
-    def __enter__(self) -> Web:
-        from playwright.sync_api import sync_playwright
+    def __enter__(self) -> "Web":
+        # Mac에는 playwright가 없어 VS Code가 못 찾는다고 표시함 (매장 PC에는 설치됨)
+        from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports]
 
         self.pw = sync_playwright().start()
         self._launch(headless=True)  # 화면 없이 시작
@@ -935,6 +940,8 @@ def run_update(book: ExcelBook) -> None:
 
     # TU 품목에서 {품목명: 품목코드} 만들고 판매 합산
     codes = {text(c): text(g) for _b, c, _p, _sp, _e, g in tu_raw if text(c) and text(g)}
+    excel: dict[tuple[str, str], int] = {}
+    unsure = False
     if name:
         # 같은 날짜 시트가 둘이면 ('11월18일'·'11월 18일') 어느 쪽이 맞는지 몰라 멈춤
         same_day = [s for s, sd in dated.items() if sd == d]
@@ -952,7 +959,7 @@ def run_update(book: ExcelBook) -> None:
 
     # 웹: 판매 올리기 → 최신 단가·재고 받기
     with Web() as web:
-        if name:
+        if name and d:
             push_sales(web, d, excel, {c: n for n, c in codes.items()}, unsure)
         # 단가·재고는 항상 이번 달 기준 (지난달 시트를 보고 있어도 TU 품목은 최신으로)
         state = web.get("state", {"month": today.strftime("%Y-%m")})
