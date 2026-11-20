@@ -34,16 +34,16 @@ FCS_ITEMS = "FCS 품목"  # 시트 이름
 TU_ITEMS = "TU 품목"
 PRICE_LOG = "단가 변경"
 
-FIRST, LAST = 4, 200  # 날짜 시트 판매 표 행 범위
+FIRST, LAST = 4, 203  # 날짜 시트 판매 표 행 범위 (200줄)
 # 판매 표 열 (품목·수량·금액·결제): 왼쪽 FCS, 오른쪽 TU
 FCS = dict(item="B", qty="C", amt="D", pay="E")
 TU = dict(item="L", qty="M", amt="N", pay="O")
 
-# TU 품목: B 분류·C 품목명·D 단가·E 특가·F 재고·G 품목코드 (3~200행), E1 갱신
+# TU 품목: B 분류·C 품목명·D 단가·E 특가·F 재고·G 품목코드 (3~202행), E1 갱신
 # 특가에 숫자가 있으면 날짜 시트 금액이 '수량 × 특가' (프로그램은 특가를 안 바꿈)
 TU_HEADER = ["분류", "품목명", "단가", "특가", "재고", "품목코드"]  # 2행
 # 단가 변경: B 일시·C 품목·D 이전·E 새 단가 (3~2002행, 최신이 위), E1 갱신
-M_FIRST, M_LAST = 3, 200
+M_FIRST, M_LAST = 3, 202  # FCS·TU 품목 200줄
 LOG_FIRST, LOG_LAST = 3, 2002
 M_ROWS = M_LAST - M_FIRST + 1  # TU 품목 칸 수
 LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
@@ -689,7 +689,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
             r["price"] = price_by_name[derived[0]] - derived[1]
 
     if len(rows) > M_ROWS:
-        die(f"TU 품목이 {len(rows)}개라 200행을 넘어요.")
+        die(f"TU 품목이 {len(rows)}개라 {M_ROWS}줄을 넘어요.")
     rows.sort(key=lambda r: (*product_key(r), r["name"]))
     # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
     # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
