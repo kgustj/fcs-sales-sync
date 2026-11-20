@@ -79,26 +79,30 @@ FCS_GROUPS = ["오리파", "일판 포켓몬", "중판 포켓몬", "한판 포�
 
 
 # 작은 도구 함수들
-# 출력 모양 통일: ✔ 끝난 작업(초록) · ⚠ 확인할 것(노랑) · ✖ 멈춤(빨강) · ▶ 진행 중·직원이 할 일(파랑)
-# (기호에만 색을 입힘. 색 코드는 윈도 검은 창에서도 보이게 맨 아래 main에서 켬)
-GREEN, YELLOW, RED, BLUE, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[36m", "\033[0m"
+# 출력 모양 통일: 끝난 작업 · 확인할 것 · 멈춤 · 진행 중·직원이 할 일 · y/N 질문
+if os.environ.get("WT_SESSION"):  # Windows Terminal(윈도 11 기본 창): 색 있는 이모지
+    OK, WARN, STOP, NOTE, ASK = "✅", "⚠️", "❌", "👉", "❓"
+else:  # 옛날 검은 창: 이모지가 깨져서 기호에 색 코드를 입힘 (초록·노랑·빨강·파랑)
+    OK, WARN, STOP, NOTE, ASK = (
+        f"\033[{c}m{sym}\033[0m" for c, sym in ((32, "✔"), (33, "⚠"), (31, "✖"), (36, "▶"), (36, "?"))
+    )
 
 
 def ok(msg: str) -> None:
-    print(f"{GREEN}✔{RESET} {msg}")
+    print(f"{OK} {msg}")
 
 
 def warn(msg: str) -> None:
-    print(f"{YELLOW}⚠{RESET} {msg}")
+    print(f"{WARN} {msg}")
 
 
 def info(msg: str) -> None:
-    print(f"{BLUE}▶{RESET} {msg}")
+    print(f"{NOTE} {msg}")
 
 
 def die(msg: str) -> NoReturn:
     # 오류 메시지를 보여주고 멈춤
-    print(f"\n{RED}✖{RESET} {msg}")
+    print(f"\n{STOP} {msg}")
     sys.exit(1)
 
 
@@ -123,7 +127,7 @@ def num(v) -> int | float:
 
 def ask_yes(prompt: str) -> bool:
     # y를 눌러야만 진행 (그냥 엔터면 아니오)
-    return input(f"{BLUE}?{RESET} {prompt}").strip().lower() in ("y", "yes", "ㅛ")
+    return input(f"{ASK} {prompt}").strip().lower() in ("y", "yes", "ㅛ")
 
 
 def md(d: dt.date) -> str:
@@ -397,21 +401,21 @@ def push_sales(
         row = f"{pad(label(k[0]), nw)}  {pad(k[1], 8)}  {e:>4}  {w:>4}"
         if e == w:
             same += 1
-            print(row + f" {GREEN}✔{RESET} 완료")
+            print(row + f" {OK} 완료")
         elif e < w and k[1] == FCARD:  # 웹에서 손으로 넣은 퍼카결제일 수 있음
             fc_more.append(f"{label(k[0])} 엑셀 현금 {e}·웹 퍼카결제 {w}")
-            print(row + f" {YELLOW}⚠{RESET} 웹이 많음")
+            print(row + f" {WARN} 웹이 많음")
         elif e < w and not (can_reduce and k[0] in names):
             # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
-            print(row + f" {YELLOW}⚠{RESET} 확인 필요")
+            print(row + f" {WARN} 확인 필요")
         elif (
             k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0)
         ):
             # 11/20 전 프로그램은 현금을 계좌이체로 올렸음. 그 계좌이체를 못 줄이는데 퍼카결제만
             # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (TODO 2026-12-01 이후 지워도 됨)
             checks += 1
-            print(row + f" {YELLOW}⚠{RESET} 확인 필요")
+            print(row + f" {WARN} 확인 필요")
         else:
             ups.append({"productId": k[0], "kind": k[1], "quantity": e})
             if e > w:
@@ -1066,7 +1070,7 @@ def prepare() -> None:
 
 def main() -> None:
     if os.name == "nt":
-        os.system("")  # 윈도 검은 창에서 색 코드(초록 ✔ 등)가 보이게 켜는 방법
+        os.system("")  # 옛날 검은 창에서도 색 코드가 보이게 켜는 방법
     prepare()  # 크롬·패키지 확인
     try:
         book = ExcelBook()
