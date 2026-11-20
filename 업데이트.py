@@ -329,28 +329,28 @@ def read_tu_sales(
         if not item:
             continue  # 빈 줄
         if x > LAST:
-            problems.append(f"{x}행 '{item}': 표({LAST}행) 아래에 있음 → 표 안으로 옮겨 주세요")
+            problems.append(f"{x}행 '{item}': 표({LAST}행) 아래에 있어요 → 표 안으로 옮겨 주세요")
             unsure = True
             continue
         code = codes.get(item)
         if not code:  # 이름 오타·웹에 없는 품목 (엑셀에서도 빨간색)
-            problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드 없음 → 웹에 안 올림")
+            problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드가 없어요 → 웹에 안 올려요")
             unsure = True  # 이 판매가 빠진 합계라 웹을 줄이면 안 됨
             continue
         if not pay and is_number(amt) and amt == 0:
             continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
         if pay not in KIND:
-            problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뜀")
+            problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뛰어요")
             unsure = True
             continue
         if qty == 0:
             continue  # 수량 0 = 판매 취소 (웹에서도 빠짐)
         if not is_number(qty) or qty < 0 or qty != int(qty):
-            problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뜀")
+            problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뛰어요")
             unsure = True
             continue
         if qty > BIG_QTY:
-            problems.append(f"{x}행 '{item}': 수량 {int(qty)} — 오타가 아닌지 확인")
+            problems.append(f"{x}행 '{item}': 수량 {int(qty)} → 오타가 아닌지 확인해 주세요")
         totals[(code, KIND[pay])] += int(qty)
     return dict(totals), problems, unsure
 
@@ -380,7 +380,7 @@ def push_sales(
         warn("이번 달이 웹에서 마감돼 판매는 올리지 않아요.")
         return
     if (q.get("closing") or {}).get("closed"):
-        warn(f"{d} 은 웹에서 이미 마감돼 판매는 올리지 않아요.")
+        warn(f"{md(d)}은 웹에서 이미 마감돼 판매는 올리지 않아요.")
         return
     before = quantities(q)  # 모든 판매유형 (저장 후 확인용)
     webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
@@ -441,14 +441,14 @@ def push_sales(
     if returns:
         # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 퍼카결제와 두 번 잡힘
         warn(
-            f"웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠. "
+            f"웹 '반품처리' {returns}개는 비교에서 빼고 그대로 뒀어요. "
             "예전 프로그램이 현금을 올린 기록이면 퍼카결제와 두 번 잡히니 "
-            "웹에서 먼저 고친 뒤 저장하세요"
+            "웹에서 먼저 고친 뒤 저장하세요."
         )
     if not ups:
         return
     if d > dt.date.today():  # 연도가 잘못 잡힌 시트 (예: 내년에 남아 있는 '11월17일')
-        warn(f"{d} 은 아직 안 온 날짜라 웹에 올리지 않아요.")
+        warn(f"{md(d)}은 아직 안 온 날짜라 웹에 올리지 않아요.")
         return
     if d < WEB_EDIT_FROM:  # 비교표만 보여주고 저장은 안 함
         warn(
@@ -488,7 +488,7 @@ def push_sales(
         # 마감했으면 덮어쓰지 않고 멈춤 (비교표가 이미 옛날 것이라서)
         q = web.quick_sheet(d)
         if q.get("monthClosed") or (q.get("closing") or {}).get("closed"):
-            die(f"그사이 웹에서 {d} 이 마감됐어요. 판매 저장을 멈췄어요.")
+            die(f"그사이 웹에서 {md(d)}이 마감됐어요. 판매 저장을 멈췄어요.")
         if quantities(q) != expect:
             die("비교한 뒤에 웹 판매가 바뀌었어요 (다른 사람이 수정 중). 덮어쓰지 않고 멈췄어요. 다시 실행해 주세요.")
         web.post(
@@ -521,7 +521,7 @@ def push_sales(
     ]
     if lost:
         die(f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: {', '.join(lost)}\n  저장 전 상태: {snap}")
-    ok(f"웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로)")
+    ok(f"웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로예요)")
 
 
 def save_web_snapshot(d: dt.date, q: dict) -> Path:
@@ -549,7 +549,7 @@ def sort_fcs_items(book: ExcelBook, raw: list[list]) -> list[list]:
     rows += [[None] * 3] * (M_ROWS - len(rows))
     if rows != raw:
         book.write(FCS_ITEMS, f"B{M_FIRST}:D{M_LAST}", rows)
-        ok(f"{FCS_ITEMS}: 분류·품목명 순으로 정렬")
+        ok(f"{FCS_ITEMS}: 분류·품목명 순으로 정렬했어요")
     return rows
 
 
@@ -567,9 +567,9 @@ def check_fcs_rows(book: ExcelBook, sheet: str, prices: dict) -> list[str]:
         if not item:
             continue
         if item not in prices:
-            problems.append(f"{x}행 '{item}': FCS 품목에 없음 → 금액 0")
+            problems.append(f"{x}행 '{item}': FCS 품목에 없어요 → 금액 0으로 잡혀요")
         if not pay and num(amt) != 0:  # 0원 서비스는 결제 없어도 됨
-            problems.append(f"{x}행 '{item}': 결제 빈칸 → 카드·현금·이체 합계에서 빠짐")
+            problems.append(f"{x}행 '{item}': 결제가 비어 있어요 → 카드·현금·이체 합계에서 빠져요")
     return problems
 
 
@@ -767,7 +767,7 @@ def write_tu_items(book: ExcelBook, plan: TuPlan, before: list[list]) -> None:
     for n in added:
         print(f"신상품 추가  {n}")
     if plan.gone:
-        warn(f"웹에서 없어진 품목 (엑셀엔 남겨둠): {', '.join(plan.gone)}")
+        warn(f"웹에서 없어진 품목은 엑셀에 남겨 뒀어요: {', '.join(plan.gone)}")
 
     order = {r["name"]: i for i, r in enumerate(rows)}
     log_price_changes(book, changed, plan.new_items, order, now)
@@ -943,7 +943,7 @@ def pick_sheet(book: ExcelBook, dated: dict[str, dt.date], today: dt.date) -> tu
         if dated[name] == today:
             return name, dated[name]
         if ask_yes(
-            f"오늘은 {md(today)}인데 '{name}' 시트를 보고 있어요. '{name}' 시트로 할까요? (y/N, 엔터면 오늘 시트) "
+            f"오늘은 {md(today)}인데 '{name}' 시트가 열려 있어요. '{name}' 시트에 올릴까요? (y: {name} / N: 오늘 시트) "
         ):
             return name, dated[name]
     for name, d in dated.items():
@@ -1006,7 +1006,7 @@ def run_update(book: ExcelBook) -> None:
         state = web.get("state", {"month": today.strftime("%Y-%m")})
     products, skipped = clean_products(state if isinstance(state, dict) else {})
     if skipped:
-        warn(f"웹 품목 값이 이상해서 건너뜀: {', '.join(skipped)}")
+        warn(f"웹 품목 값이 이상해서 건너뛰었어요: {', '.join(skipped)}")
 
     if name:
         # FCS 표: 품목 목록에 없는 품목·결제 빈칸 알려주기
@@ -1021,7 +1021,7 @@ def run_update(book: ExcelBook) -> None:
     for sheet in ([name] if name else []) + past:
         n = freeze_amounts(book, sheet, prices)
         if n:
-            ok(f"금액 고정: {sheet} 시트 {n}줄을 숫자로 바꿈")
+            ok(f"금액 고정: {sheet} 시트 {n}줄을 숫자로 바꿨어요")
 
     # 판매 저장을 묻는 동안 직원이 특가 등을 고쳤을 수 있어 쓰기 직전에 다시 읽음
     tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
@@ -1051,7 +1051,7 @@ def installed(pkg: str) -> str | None:
 
 def prepare() -> None:
     if not chrome_installed():
-        die("크롬을 설치해주세요")
+        die("크롬을 설치해 주세요.")
     missing = [f"{m}=={v}" for m, v in PACKAGES.items() if installed(m) != v]
     if not missing:
         return
@@ -1063,7 +1063,7 @@ def prepare() -> None:
         die("패키지 설치가 안 됐어요. 인터넷 연결을 확인하고 다시 실행해 주세요.")
     # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
     # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
-    ok("패키지 설치 완료. 다시 시작해요")
+    ok("패키지 설치 완료. 다시 시작해요.")
     env = {**os.environ, "STORE_SYNC_RESTARTED": "1"}
     sys.exit(subprocess.run([sys.executable, *sys.orig_argv[1:]], env=env).returncode)
 
