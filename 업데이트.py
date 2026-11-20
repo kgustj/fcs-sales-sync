@@ -79,9 +79,26 @@ FCS_GROUPS = ["오리파", "일판 포켓몬", "중판 포켓몬", "한판 포�
 
 
 # 작은 도구 함수들
+# 출력 모양 통일: ✔ 끝난 작업(초록) · ⚠ 확인할 것(노랑) · ✖ 멈춤(빨강) · ▶ 진행 중·직원이 할 일(파랑)
+# (기호에만 색을 입힘. 색 코드는 윈도 검은 창에서도 보이게 맨 아래 main에서 켬)
+GREEN, YELLOW, RED, BLUE, RESET = "\033[32m", "\033[33m", "\033[31m", "\033[36m", "\033[0m"
+
+
+def ok(msg: str) -> None:
+    print(f"{GREEN}✔{RESET} {msg}")
+
+
+def warn(msg: str) -> None:
+    print(f"{YELLOW}⚠{RESET} {msg}")
+
+
+def info(msg: str) -> None:
+    print(f"{BLUE}▶{RESET} {msg}")
+
+
 def die(msg: str) -> NoReturn:
     # 오류 메시지를 보여주고 멈춤
-    print(f"\n✖ {msg}")
+    print(f"\n{RED}✖{RESET} {msg}")
     sys.exit(1)
 
 
@@ -106,7 +123,7 @@ def num(v) -> int | float:
 
 def ask_yes(prompt: str) -> bool:
     # y를 눌러야만 진행 (그냥 엔터면 아니오)
-    return input(prompt).strip().lower() in ("y", "yes", "ㅛ")
+    return input(f"{BLUE}?{RESET} {prompt}").strip().lower() in ("y", "yes", "ㅛ")
 
 
 def md(d: dt.date) -> str:
@@ -191,7 +208,7 @@ class ExcelBook:
         self.path = Path(self.wb.fullname)
         # 시트 이름 목록·시트 객체는 한 번만 가져옴 (엑셀 왕복 줄이기)
         self.sheets = {s.name: s for s in self.wb.sheets}
-        print(f"엑셀: {self.wb.name}")
+        ok(f"엑셀 연결: {self.wb.name}")
 
     def active_name(self) -> str:
         # 지금 보고 있는 시트 이름
@@ -249,7 +266,7 @@ class ExcelBook:
                     try:
                         api.Protect()
                     except Exception:
-                        print(f"⚠ '{sheet}' 시트 보호가 풀린 채예요. 검토 → 시트 보호로 다시 잠가 주세요.")
+                        warn(f"'{sheet}' 시트 보호가 풀린 채예요. 검토 → 시트 보호로 다시 잠가 주세요.")
 
     def write(self, sheet: str, addr: str, rows: list[list]) -> None:
         # 범위에 값 쓰기
@@ -273,7 +290,7 @@ class ExcelBook:
             shutil.copy2(self.path, bdir / f"{stem}_{stamp()}{ext}")
         except Exception as e:
             # 원드라이브에서 연 파일·디스크 꽉 참 등. 백업 없이 바꾸면 되돌릴 수 없음
-            print(f"⚠ 엑셀 백업이 안 됐어요: {e}")
+            warn(f"엑셀 백업이 안 됐어요: {e}")
             if not ask_yes("백업 없이 계속할까요? (y/N) "):
                 die("백업이 안 돼서 멈췄어요. 파일을 PC에 저장한 뒤 다시 실행해 주세요.")
         # 이 파일 백업만: '이름_20261112-183005.xlsx' 모양만 정리
@@ -285,10 +302,10 @@ class ExcelBook:
         # 저장이 실패해도 값은 이미 엑셀에 있으니, 멈추지 않고 Ctrl+S 안내
         try:
             self.wb.save()
-            print(f"✔ 엑셀 저장: {self.wb.name}")
+            ok(f"엑셀 저장: {self.wb.name}")
         except Exception:
-            print(
-                "⚠ 엑셀 자동 저장이 안 됐어요. 값은 다 들어가 있으니 엑셀에서 Ctrl+S로 직접 저장해 주세요 "
+            warn(
+                "엑셀 자동 저장이 안 됐어요. 값은 다 들어가 있으니 엑셀에서 Ctrl+S로 직접 저장해 주세요 "
                 "(읽기 전용·보호된 보기이거나, 다운로드·메일에서 바로 연 파일이면 저장이 막혀요)."
             )
 
@@ -356,10 +373,10 @@ def push_sales(
     # 웹에 지금 저장된 그날 간편입력(우리 소유) 불러오기
     q = web.quick_sheet(d)
     if q.get("monthClosed"):
-        print("⚠ 이번 달이 웹에서 마감돼 판매는 올리지 않아요.")
+        warn("이번 달이 웹에서 마감돼 판매는 올리지 않아요.")
         return
     if (q.get("closing") or {}).get("closed"):
-        print(f"⚠ {d} 은 웹에서 이미 마감돼 판매는 올리지 않아요.")
+        warn(f"{d} 은 웹에서 이미 마감돼 판매는 올리지 않아요.")
         return
     before = quantities(q)  # 모든 판매유형 (저장 후 확인용)
     webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
@@ -380,21 +397,21 @@ def push_sales(
         row = f"{pad(label(k[0]), nw)}  {pad(k[1], 8)}  {e:>4}  {w:>4}"
         if e == w:
             same += 1
-            print(row + " → 완료")
+            print(row + f" {GREEN}✔{RESET} 완료")
         elif e < w and k[1] == FCARD:  # 웹에서 손으로 넣은 퍼카결제일 수 있음
             fc_more.append(f"{label(k[0])} 엑셀 현금 {e}·웹 퍼카결제 {w}")
-            print(row + " ⚠ 웹이 많음")
+            print(row + f" {YELLOW}⚠{RESET} 웹이 많음")
         elif e < w and not (can_reduce and k[0] in names):
             # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
-            print(row + " ⚠ 확인 필요")
+            print(row + f" {YELLOW}⚠{RESET} 확인 필요")
         elif (
             k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0)
         ):
             # 11/20 전 프로그램은 현금을 계좌이체로 올렸음. 그 계좌이체를 못 줄이는데 퍼카결제만
             # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (TODO 2026-12-01 이후 지워도 됨)
             checks += 1
-            print(row + " ⚠ 확인 필요")
+            print(row + f" {YELLOW}⚠{RESET} 확인 필요")
         else:
             ups.append({"productId": k[0], "kind": k[1], "quantity": e})
             if e > w:
@@ -405,8 +422,8 @@ def push_sales(
                 print(row + " → 줄임")
     print(f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}")
     if fc_more:
-        print(
-            f"⚠ 웹 퍼카결제가 엑셀 현금보다 많아 줄이지 않았어요 ({', '.join(fc_more)}). "
+        warn(
+            f"웹 퍼카결제가 엑셀 현금보다 많아 줄이지 않았어요 ({', '.join(fc_more)}). "
             "웹에서 손으로 넣은 게 맞는지, 엑셀에 현금 판매를 빠뜨리지 않았는지 확인하세요."
         )
     if checks:
@@ -416,36 +433,36 @@ def push_sales(
             why = "이 시트 TU 표가 비어 있음"
         else:
             why = "TU 품목 시트에 없는 웹 품목"
-        print(f"⚠ {why} 때문에 '확인 필요' 줄은 웹에 저장하지 않았어요. 엑셀을 고치고 다시 실행하세요.")
+        warn(f"{why} 때문에 '확인 필요' 줄은 웹에 저장하지 않았어요. 엑셀을 고치고 다시 실행하세요.")
     if returns:
         # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 퍼카결제와 두 번 잡힘
-        print(
-            f"⚠ 웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠. "
+        warn(
+            f"웹 '반품처리' {returns}개는 비교에서 빼고 그대로 둠. "
             "예전 프로그램이 현금을 올린 기록이면 퍼카결제와 두 번 잡히니 "
             "웹에서 먼저 고친 뒤 저장하세요"
         )
     if not ups:
         return
     if d > dt.date.today():  # 연도가 잘못 잡힌 시트 (예: 내년에 남아 있는 '11월17일')
-        print(f"⚠ {d} 은 아직 안 온 날짜라 웹에 올리지 않아요.")
+        warn(f"{d} 은 아직 안 온 날짜라 웹에 올리지 않아요.")
         return
     if d < WEB_EDIT_FROM:  # 비교표만 보여주고 저장은 안 함
-        print(
-            f"⚠ 웹 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
+        warn(
+            f"웹 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
             f"{md(WEB_LOCKED_UNTIL)}까지 기록은 바꾸지 않아요 (웹에서 직접 확인)."
         )
         return
 
     # y를 눌러야만 저장 (그냥 엔터면 건너뜀)
     if cut_rows:  # 실수로 y를 누르지 않게 줄어드는 판매를 한 번 더 보여줌
-        print("⚠ 웹에서 줄어드는 판매: " + ", ".join(cut_rows))
-    if not ask_yes(f"\n웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) "):
-        print("판매 저장은 건너뛰었어요.")
+        warn("웹에서 줄어드는 판매: " + ", ".join(cut_rows))
+    if not ask_yes(f"웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) "):
+        warn("판매 저장은 건너뛰었어요.")
         return
 
     # 저장 전 웹 상태를 파일로 남겨 둠 (문제가 생기면 이걸 보고 되돌림)
     snap = save_web_snapshot(d, q)
-    print(f"저장 전 웹 상태 백업: {snap}")
+    ok(f"저장 전 웹 상태 백업: {snap}")
 
     # 50개씩 나눠서 저장 (웹 화면의 '변경 내용 저장'과 같은 요청)
     # 바뀐 품목만 보냄. 웹은 품목·결제별로 덮어써서 안 보낸 품목은 그대로 남음
@@ -462,7 +479,7 @@ def push_sales(
     for i, chunk in enumerate(chunks, 1):
         if len(chunks) > 1:
             # 중간에 멈추면 앞 묶음은 이미 저장된 상태. 다시 실행하면 나머지만 올라감
-            print(f"저장 중 {i}/{len(chunks)} (중간에 멈추면 다시 실행)")
+            info(f"저장 중 {i}/{len(chunks)} (중간에 멈추면 다시 실행)")
         # 최신 버전 번호 받기. y를 기다리는 동안 다른 사람이 웹을 고쳤거나
         # 마감했으면 덮어쓰지 않고 멈춤 (비교표가 이미 옛날 것이라서)
         q = web.quick_sheet(d)
@@ -500,7 +517,7 @@ def push_sales(
     ]
     if lost:
         die(f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: {', '.join(lost)}\n  저장 전 상태: {snap}")
-    print(f"✔ 웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로)")
+    ok(f"웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로)")
 
 
 def save_web_snapshot(d: dt.date, q: dict) -> Path:
@@ -528,7 +545,7 @@ def sort_fcs_items(book: ExcelBook, raw: list[list]) -> list[list]:
     rows += [[None] * 3] * (M_ROWS - len(rows))
     if rows != raw:
         book.write(FCS_ITEMS, f"B{M_FIRST}:D{M_LAST}", rows)
-        print(f"[{FCS_ITEMS}] 분류·품목명 순으로 정렬했어요")
+        ok(f"{FCS_ITEMS}: 분류·품목명 순으로 정렬")
     return rows
 
 
@@ -746,7 +763,7 @@ def write_tu_items(book: ExcelBook, plan: TuPlan, before: list[list]) -> None:
     for n in added:
         print(f"신상품 추가  {n}")
     if plan.gone:
-        print(f"⚠ 웹에서 없어진 품목 (엑셀엔 남겨둠): {', '.join(plan.gone)}")
+        warn(f"웹에서 없어진 품목 (엑셀엔 남겨둠): {', '.join(plan.gone)}")
 
     order = {r["name"]: i for i, r in enumerate(rows)}
     log_price_changes(book, changed, plan.new_items, order, now)
@@ -771,7 +788,7 @@ def log_price_changes(
     rows += [[None] * 4] * (LOG_ROWS - len(rows))
     book.write(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}", rows)
     book.date_format(PRICE_LOG, f"B{LOG_FIRST}:B{LOG_LAST}", "mm-dd hh:mm")
-    print(f"→ '{PRICE_LOG}' 시트에 {len(new)}건 기록")
+    ok(f"{PRICE_LOG}: {len(new)}건 기록")
 
 
 # 웹 접속: 전용 브라우저에 로그인 상태를 저장해 두고 사이트 API 호출
@@ -791,7 +808,7 @@ class Web:
             self._launch(headless=False)
             page = self._page()
             page.goto(BASE)
-            print("\n▶ 열린 브라우저 창에서 로그인해 주세요. 로그인되면 자동으로 계속돼요 (최대 5분).")
+            info("열린 브라우저 창에서 로그인해 주세요. 로그인되면 자동으로 계속돼요 (최대 5분).")
             try:
                 for _ in range(150):
                     page.wait_for_timeout(2000)
@@ -803,7 +820,7 @@ class Web:
                 die("로그인 창이 닫혔어요. 다시 실행해서 로그인해 주세요.")
             # 창을 닫았다 다시 열면 로그인이 풀리는 사이트도 있어서, 이 창으로 계속함
             # (다음 실행부터는 로그인이 남아 있으면 창 없이 진행)
-            print("✔ 로그인 확인. 창은 작업이 끝나면 자동으로 닫혀요.")
+            ok("로그인 확인. 창은 작업이 끝나면 자동으로 닫혀요.")
         return self
 
     def _launch(self, headless: bool) -> None:
@@ -922,7 +939,7 @@ def pick_sheet(book: ExcelBook, dated: dict[str, dt.date], today: dt.date) -> tu
         if dated[name] == today:
             return name, dated[name]
         if ask_yes(
-            f"\n오늘은 {md(today)}인데 '{name}' 시트를 보고 있어요. '{name}' 시트로 할까요? (y/N, 엔터면 오늘 시트) "
+            f"오늘은 {md(today)}인데 '{name}' 시트를 보고 있어요. '{name}' 시트로 할까요? (y/N, 엔터면 오늘 시트) "
         ):
             return name, dated[name]
     for name, d in dated.items():
@@ -936,9 +953,9 @@ def run_update(book: ExcelBook) -> None:
     dated = dated_sheets(book, today)
     name, d = pick_sheet(book, dated, today)
     if name:
-        print(f"대상 시트: {name}")
+        ok(f"대상 시트: {name}")
     else:
-        print("날짜 시트가 없어서 판매는 건너뛰고 단가·재고만 갱신해요.")
+        warn("날짜 시트가 없어서 판매는 건너뛰고 단가·재고만 갱신해요.")
 
     # 칸 순서가 다른 양식이면 특가·재고·코드가 섞이니 멈춤
     header = [text(v) for v in book.read(TU_ITEMS, "B2:G2")[0]]
@@ -975,7 +992,7 @@ def run_update(book: ExcelBook) -> None:
                 problems.append(f"FCS {x}행 '{item}': TU 품목이에요 → 오른쪽 TU 표에 적어 주세요")
                 unsure = True
         for p in problems:
-            print(f"⚠ {p}")
+            warn(f"{p}")
 
     # 웹: 판매 올리기 → 최신 단가·재고 받기
     with Web() as web:
@@ -985,13 +1002,13 @@ def run_update(book: ExcelBook) -> None:
         state = web.get("state", {"month": today.strftime("%Y-%m")})
     products, skipped = clean_products(state if isinstance(state, dict) else {})
     if skipped:
-        print(f"⚠ 웹 품목 값이 이상해서 건너뜀: {', '.join(skipped)}")
+        warn(f"웹 품목 값이 이상해서 건너뜀: {', '.join(skipped)}")
 
     if name:
         # FCS 표: 품목 목록에 없는 품목·결제 빈칸 알려주기
         # (엑셀에서도 빨간색으로 표시됨. 목록에 있는데 금액을 0으로 고친 서비스는 제외)
         for p in check_fcs_rows(book, name, prices["FCS"]):
-            print(f"⚠ FCS {p}")
+            warn(f"FCS {p}")
 
     # 금액 고정은 단가 갱신 '전에' (판 시점 가격으로 남기기)
     # 대상 시트 + 지난 날짜 시트(최근 40일, 이미 고정된 시트는 바뀌는 것 없음)
@@ -1000,12 +1017,13 @@ def run_update(book: ExcelBook) -> None:
     for sheet in ([name] if name else []) + past:
         n = freeze_amounts(book, sheet, prices)
         if n:
-            print(f"[금액 고정] {sheet} 시트 {n}줄을 숫자로 바꿈")
+            ok(f"금액 고정: {sheet} 시트 {n}줄을 숫자로 바꿈")
 
     # 판매 저장을 묻는 동안 직원이 특가 등을 고쳤을 수 있어 쓰기 직전에 다시 읽음
     tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
     write_tu_items(book, plan_tu_items(tu_raw, {"products": products}), tu_raw)
-    print("\n→ TU 품목 시트 재고와 진열대 실셈을 맞춰 보세요.")
+    ok("모든 작업 완료")
+    info("TU 품목 시트 재고와 진열대 실셈을 맞춰 보세요.")
 
 
 # 실행 준비: 크롬 확인, 패키지(xlwings·playwright)가 없거나 버전이 다르면 설치
@@ -1035,18 +1053,20 @@ def prepare() -> None:
         return
     if os.environ.get("STORE_SYNC_RESTARTED"):  # 다시 시작했는데도 없으면 멈춤
         die(f"패키지 설치를 확인하지 못했어요: {', '.join(missing)}")
-    print(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
+    info(f"필요한 패키지를 설치해요 (1~2분): {', '.join(missing)}")
     cmd = [sys.executable, "-m", "pip", "install", *missing]
     if subprocess.run(cmd).returncode != 0:
         die("패키지 설치가 안 됐어요. 인터넷 연결을 확인하고 다시 실행해 주세요.")
     # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
     # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
-    print("✔ 패키지 설치 완료. 다시 시작해요\n")
+    ok("패키지 설치 완료. 다시 시작해요")
     env = {**os.environ, "STORE_SYNC_RESTARTED": "1"}
     sys.exit(subprocess.run([sys.executable, *sys.orig_argv[1:]], env=env).returncode)
 
 
 def main() -> None:
+    if os.name == "nt":
+        os.system("")  # 윈도 검은 창에서 색 코드(초록 ✔ 등)가 보이게 켜는 방법
     prepare()  # 크롬·패키지 확인
     try:
         book = ExcelBook()
