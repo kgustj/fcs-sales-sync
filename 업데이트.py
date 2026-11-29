@@ -53,10 +53,9 @@ LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "퍼카결제"}
 # 퍼카결제는 웹에서 손으로 넣는 경우가 있어 웹이 많아도 줄이지 않고 경고만
 FCARD = KIND["현금"]
-RETURN_KIND = "위탁"  # 웹 화면에는 '반품처리'로 보임
-# 웹 판매는 이 날짜(11월 20일 포함)부터만 올림. 11월 19일까지 기록은 절대 안 바꿈
-WEB_EDIT_FROM = dt.date(2026, 11, 20)
-WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 19일
+# 웹 판매는 이 날짜(12월 1일 포함)부터만 올림. 프로그램을 쓰기 전인 11월까지 기록은 절대 안 바꿈
+WEB_EDIT_FROM = dt.date(2026, 12, 1)
+WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 30일
 MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
 BIG_QTY = 100  # 한 줄 수량이 이보다 크면 오타일 수 있어 경고
 EXTRA_ROWS = 100  # 표 아래에 잘못 적은 줄을 찾아볼 행 수
@@ -384,7 +383,6 @@ def push_sales(
         return
     before = quantities(q)  # 모든 판매유형 (저장 후 확인용)
     webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
-    returns = sum(v for k, v in before.items() if k[1] == RETURN_KIND)
 
     # 웹을 엑셀 수량으로 맞춤 (하루 총수량이라 다시 눌러도 중복 없음)
     # 엑셀에서 지우거나 줄인 판매는 웹에서도 줄임. 단, 건너뛴 줄이 있거나
@@ -409,13 +407,6 @@ def push_sales(
             # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
             print(row + f" {WARN} 확인 필요")
-        elif (
-            k[1] == FCARD and not can_reduce and webq.get((k[0], KIND["이체"]), 0) > excel.get((k[0], KIND["이체"]), 0)
-        ):
-            # 11/20 전 프로그램은 현금을 계좌이체로 올렸음. 그 계좌이체를 못 줄이는데 퍼카결제만
-            # 더하면 같은 판매가 두 번 잡혀서 추가하지 않음 (TODO 2026-12-01 이후 지워도 됨)
-            checks += 1
-            print(row + f" {WARN} 확인 필요")
         else:
             ups.append({"productId": k[0], "kind": k[1], "quantity": e})
             if e > w:
@@ -438,13 +429,6 @@ def push_sales(
         else:
             why = "TU 품목 시트에 없는 웹 품목"
         warn(f"{why} 때문에 '확인 필요' 줄은 웹에 저장하지 않았어요. 엑셀을 고치고 다시 실행하세요.")
-    if returns:
-        # 예전 프로그램은 현금을 위탁으로 올렸음 → 그런 날이면 퍼카결제와 두 번 잡힘
-        warn(
-            f"웹 '반품처리' {returns}개는 비교에서 빼고 그대로 뒀어요. "
-            "예전 프로그램이 현금을 올린 기록이면 퍼카결제와 두 번 잡히니 "
-            "웹에서 먼저 고친 뒤 저장하세요."
-        )
     if not ups:
         return
     if d > dt.date.today():  # 연도가 잘못 잡힌 시트 (예: 내년에 남아 있는 '11월17일')
