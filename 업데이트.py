@@ -592,20 +592,20 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
 # 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
 def display_name(p: dict) -> str:
     # 웹 품목 → TU 품목 이름 (예: '원피스 OP17 (테이프)')
+    # 드래곤볼 'fb03'처럼 소문자로 올라온 번호는 대문자로 ('드래곤볼 fb03' → '드래곤볼 FB03')
     name, series, cond = p["name"], p.get("series", ""), p.get("condition", "")
-    if name.lower() == "fb01":
-        name = "FB01"
+    name = re.sub(r"\bfb(?=\d)", "FB", name)
     if series == "북미 포켓몬":
         name = f"북미 {name}"
-    elif series == "일판 드래곤볼":
+    elif series == "일판 드래곤볼" and not name.startswith("드래곤볼"):
         name = f"일판 드래곤볼 {name}"
     return f"{name} ({cond})"
 
 
 def category(p: dict) -> str:
-    # 웹 카테고리 → TU 품목 분류
+    # 웹 카테고리 → TU 품목 분류 (웹에서 '일판 원피스'로 이름이 바뀌어도 같은 분류로)
     s = p.get("series", "")
-    return "드래곤볼" if s in ("드래곤볼", "일판 드래곤볼") else s
+    return {"일판 드래곤볼": "드래곤볼", "일판 원피스": "원피스"}.get(s) or s
 
 
 def product_key(r: dict) -> tuple:
