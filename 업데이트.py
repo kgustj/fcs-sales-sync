@@ -252,6 +252,23 @@ class ExcelBook:
         return self.sheets[sheet].range(addr).options(ndim=2).formula
 
     @contextlib.contextmanager
+    def manual_calc(self):
+        # 작업하는 동안 엑셀 자동 계산을 끔: 날짜 시트 수식이 1만 개가 넘어서
+        # 프로그램이 쓸 때마다 전부 다시 계산하면 느림. 끝나면(중간에 멈춰도) 되돌리고 한 번만 계산
+        # 계산 방식은 파일에도 저장되니 저장 전에 반드시 되돌림 (main에서 save보다 먼저 끝남)
+        app = self.wb.app
+        before = app.calculation
+        app.calculation = "manual"
+        try:
+            yield
+        finally:
+            try:
+                app.calculation = before
+                app.calculate()
+            except Exception:
+                warn("엑셀 계산을 자동으로 되돌리지 못했어요. 엑셀 [수식] → [계산 옵션] → [자동]을 눌러 주세요.")
+
+    @contextlib.contextmanager
     def _unlocked(self, sheet: str, strict: bool = True):
         # 보호된 시트(단가 변경 등)는 잠깐 풀고 쓴 뒤 다시 잠금 (암호 없는 보호만)
         # strict=False면 못 풀어도 멈추지 않고 오류만 냄 (표시 형식처럼 없어도 되는 작업)
@@ -918,7 +935,8 @@ class Web:
             page = self._page()
             u, b = urlsplit(page.url), urlsplit(BASE)
             if (u.scheme, u.netloc) != (b.scheme, b.netloc):  # 사이트 탭이 아니면 이동
-                page.goto(BASE)
+                # 같은 주소에서 보낸 요청으로 인정받기만 하면 돼서 화면 뼈대까지만 기다림 (이미지 등은 안 기다림)
+                page.goto(BASE, wait_until="domcontentloaded")
             r = page.evaluate(
                 js,
                 [
@@ -1095,7 +1113,8 @@ def main() -> None:
     try:
         book = ExcelBook()
         book.backup()  # 바꾸기 전에 백업
-        run_update(book)
+        with book.manual_calc():
+            run_update(book)
         book.save()  # 엑셀 저장
     except Exception as e:
         # 칸을 입력하는 중이면 엑셀이 프로그램 요청을 거절함 (com_error)
