@@ -27,6 +27,7 @@ if isinstance(sys.stdout, io.TextIOWrapper):
 
 # 설정 — 엑셀 구조나 웹 주소가 바뀌면 여기만 고치면 됨
 BASE = "https://firstcard.tradinguniversekorea.com"  # 재고 사이트 주소
+API = f"{BASE}/api/inventory"  # 재고 사이트 데이터 주소
 OWNER = "tuk"  # 웹의 '우리 소유 재고' (Firstcard 직접 매입 재고는 안 건드림)
 APP_DIR = Path.home() / ".store_sync"  # 로그인 상태·엑셀 백업 저장 폴더
 
@@ -67,19 +68,24 @@ PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
 # 괄호 없이 띄어쓰기만: 매장에서 직접 칠 때 편하게
 # 웹 이름 앞의 시리즈 이름은 뗌 ('원피스 OP17' → 'OP17'). 긴 것부터
 SERIES_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 "]
+# 웹 시리즈 이름이 바뀌어도 같은 TU 품목 분류로 ({웹 이름: 엑셀 분류})
+SERIES_ALIASES = {"일판 드래곤볼": "드래곤볼", "일판 원피스": "원피스"}
 # 북미 포켓몬은 슈링크뿐이라 상태를 안 붙임 (이름은 TU 품목 시트에서 한글로 고쳐 씀)
 NO_CONDITION = ["북미 포켓몬"]
-# 테이프컷을 안 다뤄서 테이프는 따로 구분할 필요가 없음
+# 웹 상태 이름. 테이프는 이름에 상태를 안 붙임 ('원피스 OP18' 테이프 → 'OP18')
+SHRINK = "슈링크"
+NON_SHRINK = "논슈링크"
 TAPE = "테이프"
+TAPE_CUT = "테이프컷"
 # 논슈링크는 일판 포켓몬에만 있음. 다른 분류의 논슈링크·테이프컷과 낱팩은 웹에 있어도 안 다룸
 NON_SHRINK_SERIES = "일판 포켓몬"
 # 논슈링크 단가 = 같은 품목 슈링크 단가 − 할인액
-NON_SHRINK, SHRINK, NON_SHRINK_DISCOUNT = " 논슈링크", " 슈링크", 5000
+NON_SHRINK_DISCOUNT = 5000
 
 # TU 품목 정렬: 분류 순서 → 상품 이름순 → 상태 순서 (재고와 상관없이 고정된 순서)
 # 같은 상품의 슈링크·논슈링크는 항상 붙어서 나옴
 GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
-CONDITIONS = ["슈링크", "논슈링크"]
+CONDITIONS = [SHRINK, NON_SHRINK]
 # FCS 품목 정렬: 이 분류 순서(목록에 없는 분류는 맨 뒤) → 분류 안에서는 품목명순
 FCS_GROUPS = ["오리파", "일판 포켓몬", "중판 포켓몬", "한판 포켓몬", "기타 박스", "용품", "직접입력"]
 
@@ -131,6 +137,16 @@ def num(v) -> int | float:
     return v if is_number(v) else 0
 
 
+def is_formula(v) -> bool:
+    # 엑셀 칸이 수식인지 ('='로 시작하는 글자)
+    return isinstance(v, str) and v.startswith("=")
+
+
+def order_of(x, names: list) -> int:
+    # 목록 안 순서 (목록에 없으면 맨 뒤): 정렬용
+    return names.index(x) if x in names else len(names)
+
+
 def ask_yes(prompt: str) -> bool:
     # y를 눌러야만 진행 (그냥 엔터면 아니오)
     return input(f"{ASK} {prompt}").strip().lower() in ("y", "yes", "ㅛ")
@@ -174,7 +190,7 @@ def sheet_date(title: str | None, today: dt.date) -> dt.date | None:
     m = re.fullmatch(r"\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일\s*", title or "")
     if not m:
         return None
-    month, day = int(m.group(1)), int(m.group(2))
+    month, day = map(int, m.groups())
     dates = []
     for year in (today.year - 1, today.year, today.year + 1):
         try:
@@ -362,6 +378,11 @@ def read_tu_sales(
 
 
 # 2) 웹 판매를 엑셀과 같게: 엑셀이 많으면 추가, 적으면 줄임 (y를 눌러야만)
+def is_closed(q: dict) -> bool:
+    # 웹에서 이번 달이나 그날이 마감됐는지
+    return bool(q.get("monthClosed") or (q.get("closing") or {}).get("closed"))
+
+
 def quantities(q: dict) -> dict[tuple[str, str], int]:
     # 웹 간편입력 → {(품목코드, 판매유형): 수량} (같은 칸이 여러 줄이면 합산, 0인 칸은 뺌)
     out = defaultdict(int)
@@ -478,7 +499,7 @@ def push_sales(
         # 최신 버전 번호 받기. y를 기다리는 동안 다른 사람이 웹을 고쳤거나
         # 마감했으면 덮어쓰지 않고 멈춤 (비교표가 이미 옛날 것이라서)
         q = web.quick_sheet(d)
-        if q.get("monthClosed") or (q.get("closing") or {}).get("closed"):
+        if is_closed(q):
             die(f"그사이 웹에서 {md(d)}이 마감됐어요. 판매 저장을 멈췄어요.")
         if quantities(q) != expect:
             die("비교한 뒤에 웹 판매가 바뀌었어요 (다른 사람이 수정 중). 덮어쓰지 않고 멈췄어요. 다시 실행해 주세요.")
@@ -525,15 +546,12 @@ def save_web_snapshot(d: dt.date, q: dict) -> Path:
     return path
 
 
-# 3) 금액 고정: 품목이 적힌 줄의 금액 수식을 그때 계산된 숫자로 바꿈
-# 대상 시트와 지난 날짜 시트 모두
-# (수량을 고칠 땐 금액도 직접 고치기)
-# 직접 쓴 금액(싱글카드·할인·서비스)과 빈 줄 수식은 그대로 둠
+# 3) FCS 품목 정렬·검사
 def sort_fcs_items(book: ExcelBook, raw: list[list]) -> list[list]:
     # FCS 품목(B 분류·C 품목명·D 판매가)을 정렬해서 돌려줌. 순서가 이미 맞으면 엑셀에 안 씀
     def key(r: list) -> tuple:
         cat = text(r[0])
-        group = FCS_GROUPS.index(cat) if cat in FCS_GROUPS else len(FCS_GROUPS)
+        group = order_of(cat, FCS_GROUPS)
         return group, text(r[1]).casefold()
 
     rows = sorted((r for r in raw if any(text(v) for v in r)), key=key)
@@ -564,13 +582,17 @@ def check_fcs_rows(book: ExcelBook, sheet: str, prices: dict) -> list[str]:
     return problems
 
 
+# 금액 고정: 품목이 적힌 줄의 금액 수식을 그때 계산된 숫자로 바꿈
+# 대상 시트와 지난 날짜 시트 모두
+# (수량을 고칠 땐 금액도 직접 고치기)
+# 직접 쓴 금액(싱글카드·할인·서비스)과 빈 줄 수식은 그대로 둠
 def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
     # prices = {'FCS': {품목: 단가}, 'TU': {품목: 단가}}, 고정한 줄 수를 돌려줌
     # 두 표(B:O)를 수식 한 번에 읽고, 고정할 줄이 있을 때만 값도 읽음
     # (이미 고정된 지난 시트는 읽기 한 번으로 끝남)
     forms = book.formulas(sheet, f"B{FIRST}:O{LAST}")
     cols_ia = [(col_index(c["item"]), col_index(c["amt"])) for c in (FCS, TU)]
-    if not any(text(rf[ii]) and str(rf[ia]).startswith("=") for rf in forms for ii, ia in cols_ia):
+    if not any(text(rf[ii]) and is_formula(rf[ia]) for rf in forms for ii, ia in cols_ia):
         return 0
     vals = book.read(sheet, f"B{FIRST}:O{LAST}")
     total = 0
@@ -579,7 +601,7 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
         out, n = [], 0
         for rv, rf in zip(vals, forms, strict=True):
             item, qty, v, fm = text(rv[ii]), rv[iq], rv[ia], rf[ia]
-            is_f = isinstance(fm, str) and fm.startswith("=")
+            is_f = is_formula(fm)
             # 입력된 줄의 수식 → 숫자. 목록에 없는 품목(오타·새 품목)이나 수량 빈칸은
             # 0으로 굳으면 나중에 고쳐도 안 돌아와서 수식 그대로 둠
             if is_f and item in prices[table] and num(qty) > 0:
@@ -601,9 +623,9 @@ def handled(p: dict) -> bool:
     # 신상품으로 추가할 웹 품목인지: 북미 낱팩('... pack'), 테이프컷, 일판 포켓몬이 아닌 논슈링크는 추가 안 함
     # ('하이클래스팩' 같은 일판 박스가 빠지지 않게 영어 'pack'으로 끝날 때만)
     cond = p.get("condition", "")
-    if str(p.get("name", "")).casefold().endswith("pack") or cond == "테이프컷":
+    if str(p.get("name", "")).casefold().endswith("pack") or cond == TAPE_CUT:
         return False
-    return cond != "논슈링크" or category(p) == NON_SHRINK_SERIES
+    return cond != NON_SHRINK or category(p) == NON_SHRINK_SERIES
 
 
 def display_name(p: dict) -> str:
@@ -621,7 +643,7 @@ def display_name(p: dict) -> str:
 def category(p: dict) -> str:
     # 웹 카테고리 → TU 품목 분류 (웹에서 '일판 원피스'로 이름이 바뀌어도 같은 분류로)
     s = p.get("series", "")
-    return {"일판 드래곤볼": "드래곤볼", "일판 원피스": "원피스"}.get(s) or s
+    return SERIES_ALIASES.get(s) or s
 
 
 def product_key(r: dict) -> tuple:
@@ -631,16 +653,15 @@ def product_key(r: dict) -> tuple:
         base, cond = r["name"], ""
     # 대소문자 구분 없이, 숫자는 크기순 (OP9 < OP10)
     base = re.sub(r"\d+", lambda m: m.group().zfill(6), base.casefold())
-    group = GROUPS.index(r["cat"]) if r["cat"] in GROUPS else len(GROUPS)
-    rank = CONDITIONS.index(cond) if cond in CONDITIONS else len(CONDITIONS)
+    group = order_of(r["cat"], GROUPS)
+    rank = order_of(cond, CONDITIONS)
     return group, base, rank
 
 
-def base_name(name: str) -> tuple[str, int] | None:
-    # 논슈링크면 (짝 슈링크 품목 이름, 할인액), 아니면 None
-    # 예) '151 논슈링크' → ('151 슈링크', 5000)
-    if name.endswith(NON_SHRINK):
-        return name.removesuffix(NON_SHRINK) + SHRINK, NON_SHRINK_DISCOUNT
+def base_name(name: str) -> str | None:
+    # 논슈링크면 짝 슈링크 품목 이름, 아니면 None (예: '151 논슈링크' → '151 슈링크')
+    if name.endswith(f" {NON_SHRINK}"):
+        return name.removesuffix(NON_SHRINK) + SHRINK
     return None
 
 
@@ -676,7 +697,7 @@ class TuPlan(NamedTuple):
     new_items: list[tuple]  # 단가 변경에 기록할 신상품 (이름, 단가)
 
 
-def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
+def plan_tu_items(raw: list[list], products: list[dict]) -> TuPlan:
     # 엑셀에 쓰기 전에 새 TU 품목을 계산만 함 (금액 고정할 품목을 먼저 알기 위해)
     # raw = 지금 TU 품목 시트 B:G
     # 한 줄 = 품목 하나 (값이 글자·숫자·None 섞여 있어서 dict로만 표시)
@@ -689,18 +710,18 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     # 코드 없이 직접 적어 둔 줄 (같은 이름의 웹 품목이 나오면 거기에 코드만 붙임)
     no_code = {r["name"]: r for r in rows if not r["code"]}
     # 웹에서 '제거됨' 품목은 없는 것으로 봄
-    active = {p["id"]: p for p in state["products"] if not p.get("archivedAt")}
+    active = {p["id"]: p for p in products if not p.get("archivedAt")}
     used = {r["name"] for r in rows}
 
     changed, added = [], []
     r: dict | None
     for code, p in active.items():
-        r = by_code.get(code) or no_code.pop(display_name(p), None)
+        name = display_name(p)
+        r = by_code.get(code) or no_code.pop(name, None)
         is_new = r is None
         if r is None:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
             if not handled(p) or (p.get("priceGross") is None and not p.get("currentStock")):
                 continue  # 안 다루는 품목, 단가도 재고도 없는 품목은 추가 안 함
-            name = display_name(p)
             if name in used:  # 이름이 겹치면 판매가 엉뚱한 품목으로 가니 코드를 붙여 구분 (시트에서 고쳐 씀)
                 name = f"{name} {code}"
             r = {"cat": category(p), "name": name, "price": None, "special": None}
@@ -728,9 +749,9 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     # 논슈링크 단가 = 짝 슈링크 단가 − 할인액
     price_by_name = {r["name"]: r["price"] for r in rows}
     for r in rows:
-        derived = base_name(r["name"])
-        if derived and is_number(price_by_name.get(derived[0])):
-            r["price"] = price_by_name[derived[0]] - derived[1]
+        pair = base_name(r["name"])
+        if pair and is_number(price_by_name.get(pair)):
+            r["price"] = price_by_name[pair] - NON_SHRINK_DISCOUNT
 
     if len(rows) > M_ROWS:
         die(f"TU 품목이 {len(rows)}개라 {M_ROWS}줄을 넘어요.")
@@ -778,13 +799,13 @@ def write_tu_items(book: ExcelBook, plan: TuPlan, before: list[list]) -> None:
 def log_price_changes(
     book: ExcelBook,
     changed: list[tuple],
-    added: list[tuple],
+    new_items: list[tuple],
     order: dict[str, int],
     now: dt.datetime,
 ) -> None:
-    if not changed and not added:
+    if not changed and not new_items:
         return
-    new = [[now, n, o, g] for n, o, g in changed] + [[now, n, None, g] for n, g in added]
+    new = [[now, n, o, g] for n, o, g in changed] + [[now, n, None, g] for n, g in new_items]
     new.sort(key=lambda r: order.get(r[1], len(order)))
     old = [r for r in book.read(PRICE_LOG, f"B{LOG_FIRST}:E{LOG_LAST}") if any(text(v) for v in r)]
     rows = (new + old)[:LOG_ROWS]
@@ -842,7 +863,7 @@ class Web:
     def _session(self) -> bool | None:
         # 로그인 상태: True 로그인됨 · False 로그인 안 됨 · None 연결 안 됨
         try:
-            r = self.ctx.request.get(f"{BASE}/api/inventory/session")
+            r = self.ctx.request.get(f"{API}/session")
         except Exception:  # 응답 자체가 없음 = 인터넷·사이트 문제 (로그인 문제 아님)
             return None
         if r.status in (401, 403):
@@ -858,7 +879,7 @@ class Web:
         # 조회 (읽기만 함)
         try:
             r = self.ctx.request.get(
-                f"{BASE}/api/inventory/{path}",
+                f"{API}/{path}",
                 params=params,
                 headers={"Cache-Control": "no-store"},
             )
@@ -901,7 +922,7 @@ class Web:
             r = page.evaluate(
                 js,
                 [
-                    f"{BASE}/api/inventory/{path}",
+                    f"{API}/{path}",
                     json.dumps(body, ensure_ascii=False),
                 ],
             )
@@ -995,11 +1016,11 @@ def run_update(book: ExcelBook) -> None:
                 problems.append(f"FCS {x}행 '{item}': TU 품목이에요 → 오른쪽 TU 표에 적어 주세요")
                 unsure = True
         for p in problems:
-            warn(f"{p}")
+            warn(p)
 
     # 웹: 판매 올리기 → 최신 단가·재고 받기
     with Web() as web:
-        if name and d:
+        if name and d:  # (d는 name이 있으면 항상 있음. 타입 검사용)
             push_sales(web, d, excel, {c: n for n, c in codes.items()}, unsure)
         # 단가·재고는 항상 이번 달 기준 (지난달 시트를 보고 있어도 TU 품목은 최신으로)
         state = web.get("state", {"month": today.strftime("%Y-%m")})
@@ -1024,7 +1045,7 @@ def run_update(book: ExcelBook) -> None:
 
     # 판매 저장을 묻는 동안 직원이 특가 등을 고쳤을 수 있어 쓰기 직전에 다시 읽음
     tu_raw = book.read(TU_ITEMS, f"B{M_FIRST}:G{M_LAST}")
-    write_tu_items(book, plan_tu_items(tu_raw, {"products": products}), tu_raw)
+    write_tu_items(book, plan_tu_items(tu_raw, products), tu_raw)
     ok("모든 작업 완료")
     info("TU 품목 시트 재고와 진열대 실셈을 맞춰 보세요.")
 
@@ -1063,7 +1084,7 @@ def prepare() -> None:
     # 새로 설치한 패키지(엑셀 연결용 pywin32 등)는 파이썬을 새로 켜야 잡혀서
     # 같은 명령으로 한 번 다시 실행하고, 그 결과로 끝냄
     ok("패키지 설치 완료. 다시 시작해요.")
-    env = {**os.environ, "STORE_SYNC_RESTARTED": "1"}
+    env = os.environ | {"STORE_SYNC_RESTARTED": "1"}
     sys.exit(subprocess.run([sys.executable, *sys.orig_argv[1:]], env=env).returncode)
 
 
