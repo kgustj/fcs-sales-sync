@@ -598,11 +598,12 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
 
 # 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
 def handled(p: dict) -> bool:
-    # 엑셀에서 다루는 웹 품목인지: 낱팩, 일판 포켓몬이 아닌 논슈링크, 테이프컷은 안 다룸
-    cond, name = p.get("condition", ""), str(p.get("name", "")).casefold()
-    if name.endswith("pack") or name.endswith("팩") or cond == "테이프컷":
+    # 신상품으로 추가할 웹 품목인지: 북미 낱팩('... pack'), 테이프컷, 일판 포켓몬이 아닌 논슈링크는 추가 안 함
+    # ('하이클래스팩' 같은 일판 박스가 빠지지 않게 영어 'pack'으로 끝날 때만)
+    cond = p.get("condition", "")
+    if str(p.get("name", "")).casefold().endswith("pack") or cond == "테이프컷":
         return False
-    return cond != "논슈링크" or p.get("series") == NON_SHRINK_SERIES
+    return cond != "논슈링크" or category(p) == NON_SHRINK_SERIES
 
 
 def display_name(p: dict) -> str:
@@ -614,7 +615,7 @@ def display_name(p: dict) -> str:
         if name.startswith(prefix):
             name = name.removeprefix(prefix)
             break
-    return name if series in NO_CONDITION or cond == TAPE else f"{name} {cond}"
+    return name if not cond or series in NO_CONDITION or cond == TAPE else f"{name} {cond}"
 
 
 def category(p: dict) -> str:
@@ -687,8 +688,9 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     by_code = {r["code"]: r for r in rows if r["code"]}
     # 코드 없이 직접 적어 둔 줄 (같은 이름의 웹 품목이 나오면 거기에 코드만 붙임)
     no_code = {r["name"]: r for r in rows if not r["code"]}
-    # 웹에서 '제거됨' 품목과 안 다루는 품목(낱팩 등)은 없는 것으로 봄
-    active = {p["id"]: p for p in state["products"] if not p.get("archivedAt") and handled(p)}
+    # 웹에서 '제거됨' 품목은 없는 것으로 봄
+    active = {p["id"]: p for p in state["products"] if not p.get("archivedAt")}
+    used = {r["name"] for r in rows}
 
     changed, added = [], []
     r: dict | None
@@ -696,10 +698,14 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
         r = by_code.get(code) or no_code.pop(display_name(p), None)
         is_new = r is None
         if r is None:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
-            if p.get("priceGross") is None and not p.get("currentStock"):
-                continue  # 단가도 재고도 없으면 추가 안 함
-            r = {"cat": category(p), "name": display_name(p), "price": None, "special": None}
+            if not handled(p) or (p.get("priceGross") is None and not p.get("currentStock")):
+                continue  # 안 다루는 품목, 단가도 재고도 없는 품목은 추가 안 함
+            name = display_name(p)
+            if name in used:  # 이름이 겹치면 판매가 엉뚱한 품목으로 가니 코드를 붙여 구분 (시트에서 고쳐 씀)
+                name = f"{name} {code}"
+            r = {"cat": category(p), "name": name, "price": None, "special": None}
             rows.append(r)
+            used.add(name)
             added.append(r["name"])
         r["code"] = code
         g = p.get("priceGross")  # 웹 단가 (부가세 포함)
