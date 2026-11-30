@@ -63,16 +63,21 @@ EXTRA_ROWS = 100  # 표 아래에 잘못 적은 줄을 찾아볼 행 수
 # 패키지 버전 고정: 새 버전이 나와도 확인한 버전만 씀 (올릴 땐 여기만 고침)
 PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
 
-# 논슈링크·테이프컷 단가 = 같은 품목 슈링크·테이프 단가 − 할인액
-# {이름 끝: (짝 품목 이름 끝, 할인액)}
-DERIVED = {"(논슈링크)": ("(슈링크)", 5000), "(테이프컷)": ("(테이프)", 10000)}
+# TU 품목 이름 = 웹 이름 + 상태 (예: '파동시커 슈링크', 'OP18 테이프', 'FB01 슈링크')
+# 괄호 없이 띄어쓰기만: 매장에서 직접 칠 때 편하게
+# 웹 이름 앞의 시리즈 이름은 뗌 ('원피스 OP17' → 'OP17'). 긴 것부터
+SERIES_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 "]
+# 북미 포켓몬은 슈링크뿐이라 상태를 안 붙임 (이름은 TU 품목 시트에서 한글로 고쳐 씀)
+NO_CONDITION = ["북미 포켓몬"]
+# 논슈링크는 일판 포켓몬에만 있음. 다른 분류의 논슈링크·테이프컷과 낱팩은 웹에 있어도 안 다룸
+NON_SHRINK_SERIES = "일판 포켓몬"
+# 논슈링크 단가 = 같은 품목 슈링크 단가 − 할인액
+NON_SHRINK, SHRINK, NON_SHRINK_DISCOUNT = " 논슈링크", " 슈링크", 5000
 
 # TU 품목 정렬: 분류 순서 → 상품 이름순 → 상태 순서 (재고와 상관없이 고정된 순서)
-# 같은 상품의 슈링크·논슈링크(테이프·테이프컷)는 항상 붙어서 나옴
+# 같은 상품의 슈링크·논슈링크는 항상 붙어서 나옴
 GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
-CONDITIONS = ["슈링크", "논슈링크", "테이프", "테이프컷"]
-# 이름순 비교 때 빼는 앞부분 (긴 것부터): '드래곤볼 FB09'와 'FB05'가 FB 순서로 섞이게
-NAME_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 ", "북미 "]
+CONDITIONS = ["슈링크", "논슈링크", "테이프"]
 # FCS 품목 정렬: 이 분류 순서(목록에 없는 분류는 맨 뒤) → 분류 안에서는 품목명순
 FCS_GROUPS = ["오리파", "일판 포켓몬", "중판 포켓몬", "한판 포켓몬", "기타 박스", "용품", "직접입력"]
 
@@ -590,16 +595,24 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
 
 
 # 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
+def handled(p: dict) -> bool:
+    # 엑셀에서 다루는 웹 품목인지: 낱팩, 일판 포켓몬이 아닌 논슈링크, 테이프컷은 안 다룸
+    cond, name = p.get("condition", ""), str(p.get("name", "")).casefold()
+    if name.endswith("pack") or name.endswith("팩") or cond == "테이프컷":
+        return False
+    return cond != "논슈링크" or p.get("series") == NON_SHRINK_SERIES
+
+
 def display_name(p: dict) -> str:
-    # 웹 품목 → TU 품목 이름 (예: '원피스 OP17 (테이프)')
-    # 드래곤볼 'fb03'처럼 소문자로 올라온 번호는 대문자로 ('드래곤볼 fb03' → '드래곤볼 FB03')
+    # 웹 품목 → TU 품목 이름 (예: '원피스 OP17' 테이프 → 'OP17 테이프')
+    # 드래곤볼 'fb03'처럼 소문자로 올라온 번호는 대문자로 ('드래곤볼 fb03' → 'FB03')
     name, series, cond = p["name"], p.get("series", ""), p.get("condition", "")
     name = re.sub(r"\bfb(?=\d)", "FB", name)
-    if series == "북미 포켓몬":
-        name = f"북미 {name}"
-    elif series == "일판 드래곤볼" and not name.startswith("드래곤볼"):
-        name = f"일판 드래곤볼 {name}"
-    return f"{name} ({cond})"
+    for prefix in SERIES_PREFIXES:
+        if name.startswith(prefix):
+            name = name.removeprefix(prefix)
+            break
+    return name if series in NO_CONDITION else f"{name} {cond}"
 
 
 def category(p: dict) -> str:
@@ -610,14 +623,9 @@ def category(p: dict) -> str:
 
 def product_key(r: dict) -> tuple:
     # 정렬용 (분류 번호, 상품 이름, 상태 번호): 상태만 다른 줄은 상품 이름이 같음
-    name = r["name"]
-    base, cond = name, ""
-    if name.endswith(")") and " (" in name:
-        base, cond = name[:-1].rsplit(" (", 1)
-    for prefix in NAME_PREFIXES:
-        if base.startswith(prefix):
-            base = base.removeprefix(prefix)
-            break
+    base, _, cond = r["name"].rpartition(" ")
+    if cond not in CONDITIONS:  # 상태가 안 붙은 이름 (북미)
+        base, cond = r["name"], ""
     # 대소문자 구분 없이, 숫자는 크기순 (OP9 < OP10)
     base = re.sub(r"\d+", lambda m: m.group().zfill(6), base.casefold())
     group = GROUPS.index(r["cat"]) if r["cat"] in GROUPS else len(GROUPS)
@@ -626,11 +634,10 @@ def product_key(r: dict) -> tuple:
 
 
 def base_name(name: str) -> tuple[str, int] | None:
-    # 논슈링크·테이프컷이면 (짝 품목 이름, 할인액), 아니면 None
-    # 예) '151 (논슈링크)' → ('151 (슈링크)', 5000)
-    for d, (b, discount) in DERIVED.items():
-        if name.endswith(d):
-            return name.removesuffix(d) + b, discount
+    # 논슈링크면 (짝 슈링크 품목 이름, 할인액), 아니면 None
+    # 예) '151 논슈링크' → ('151 슈링크', 5000)
+    if name.endswith(NON_SHRINK):
+        return name.removesuffix(NON_SHRINK) + SHRINK, NON_SHRINK_DISCOUNT
     return None
 
 
@@ -678,8 +685,8 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     by_code = {r["code"]: r for r in rows if r["code"]}
     # 코드 없이 직접 적어 둔 줄 (같은 이름의 웹 품목이 나오면 거기에 코드만 붙임)
     no_code = {r["name"]: r for r in rows if not r["code"]}
-    # 웹에서 '제거됨' 품목은 없는 것으로 봄
-    active = {p["id"]: p for p in state["products"] if not p.get("archivedAt")}
+    # 웹에서 '제거됨' 품목과 안 다루는 품목(낱팩 등)은 없는 것으로 봄
+    active = {p["id"]: p for p in state["products"] if not p.get("archivedAt") and handled(p)}
 
     changed, added = [], []
     r: dict | None
@@ -694,7 +701,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
             added.append(r["name"])
         r["code"] = code
         g = p.get("priceGross")  # 웹 단가 (부가세 포함)
-        # 논슈링크·테이프컷은 제외
+        # 논슈링크는 제외 (슈링크 단가에서 계산)
         if g is not None and base_name(r["name"]) is None:
             if not is_new and g != r["price"]:
                 changed.append((r["name"], r["price"], g))
@@ -710,7 +717,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
             r["stock"] = 0
             gone.append(r["name"])
 
-    # 논슈링크·테이프컷 단가 = 짝 품목 단가 − 할인액 (DERIVED)
+    # 논슈링크 단가 = 짝 슈링크 단가 − 할인액
     price_by_name = {r["name"]: r["price"] for r in rows}
     for r in rows:
         derived = base_name(r["name"])
@@ -720,7 +727,7 @@ def plan_tu_items(raw: list[list], state: dict) -> TuPlan:
     if len(rows) > M_ROWS:
         die(f"TU 품목이 {len(rows)}개라 {M_ROWS}줄을 넘어요.")
     rows.sort(key=lambda r: (*product_key(r), r["name"]))
-    # 단가 변경 기록할 신상품 (논슈링크·테이프컷, 단가 없는 신상품은 기록 안 함)
+    # 단가 변경 기록할 신상품 (논슈링크, 단가 없는 신상품은 기록 안 함)
     # 기록하는 품목은 짝 계산(할인)과 상관없어서 위 price_by_name을 그대로 씀
     new_items = [(n, price_by_name[n]) for n in added if base_name(n) is None and is_number(price_by_name[n])]
     return TuPlan(rows, changed, added, gone, new_items)
