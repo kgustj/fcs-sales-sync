@@ -77,6 +77,10 @@ TAPE_CUT = "테이프컷"
 NON_SHRINK_SERIES = "일판 포켓몬"
 # 논슈링크 단가 = 슈링크 단가 − 할인액
 NON_SHRINK_DISCOUNT = 5000
+# 웹에 있어도 엑셀에 안 넣는 품목코드 (웹에서 지울 수 없는 잘못 등록된 품목)
+SKIP_CODES = {
+    "TU-47e95b10-c525-42de-b599-817cf61a9df8",  # 드래곤볼 FB01 슈링크 (실제로는 테이프만 있음)
+}
 
 # TU 품목 정렬: 분류 → 이름 → 상태 (재고와 상관없이 고정, 슈링크·논슈링크는 붙어 있음)
 GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
@@ -594,9 +598,9 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
 
 # 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
 def handled(p: dict) -> bool:
-    # 신상품으로 추가할지: 북미 낱팩(영어 'pack'으로 끝남), 테이프컷, 일판 포켓몬 외 논슈링크는 안 함
+    # 신상품으로 추가할지: SKIP_CODES, 북미 낱팩(영어 'pack'으로 끝남), 테이프컷, 일판 포켓몬 외 논슈링크는 안 함
     cond = p.get("condition", "")
-    if str(p.get("name", "")).casefold().endswith("pack") or cond == TAPE_CUT:
+    if p.get("id") in SKIP_CODES or str(p.get("name", "")).casefold().endswith("pack") or cond == TAPE_CUT:
         return False
     return cond != NON_SHRINK or category(p) == NON_SHRINK_SERIES
 
