@@ -63,12 +63,14 @@ EXTRA_ROWS = 100  # 표 아래에 잘못 적은 줄을 찾아볼 행 수
 # 패키지 버전 고정: 새 버전이 나와도 확인한 버전만 씀 (올릴 땐 여기만 고침)
 PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
 
-# TU 품목 이름 = 웹 이름 + 상태 (예: '파동시커 슈링크', 'OP18 테이프', 'FB01 슈링크')
+# TU 품목 이름 = 웹 이름 + 상태 (예: '파동시커 슈링크', 'FB01 슈링크'). 테이프는 상태를 안 붙임 ('OP18')
 # 괄호 없이 띄어쓰기만: 매장에서 직접 칠 때 편하게
 # 웹 이름 앞의 시리즈 이름은 뗌 ('원피스 OP17' → 'OP17'). 긴 것부터
 SERIES_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 "]
 # 북미 포켓몬은 슈링크뿐이라 상태를 안 붙임 (이름은 TU 품목 시트에서 한글로 고쳐 씀)
 NO_CONDITION = ["북미 포켓몬"]
+# 테이프컷을 안 다뤄서 테이프는 따로 구분할 필요가 없음
+TAPE = "테이프"
 # 논슈링크는 일판 포켓몬에만 있음. 다른 분류의 논슈링크·테이프컷과 낱팩은 웹에 있어도 안 다룸
 NON_SHRINK_SERIES = "일판 포켓몬"
 # 논슈링크 단가 = 같은 품목 슈링크 단가 − 할인액
@@ -77,7 +79,7 @@ NON_SHRINK, SHRINK, NON_SHRINK_DISCOUNT = " 논슈링크", " 슈링크", 5000
 # TU 품목 정렬: 분류 순서 → 상품 이름순 → 상태 순서 (재고와 상관없이 고정된 순서)
 # 같은 상품의 슈링크·논슈링크는 항상 붙어서 나옴
 GROUPS = ["일판 포켓몬", "북미 포켓몬", "원피스", "드래곤볼"]
-CONDITIONS = ["슈링크", "논슈링크", "테이프"]
+CONDITIONS = ["슈링크", "논슈링크"]
 # FCS 품목 정렬: 이 분류 순서(목록에 없는 분류는 맨 뒤) → 분류 안에서는 품목명순
 FCS_GROUPS = ["오리파", "일판 포켓몬", "중판 포켓몬", "한판 포켓몬", "기타 박스", "용품", "직접입력"]
 
@@ -604,7 +606,7 @@ def handled(p: dict) -> bool:
 
 
 def display_name(p: dict) -> str:
-    # 웹 품목 → TU 품목 이름 (예: '원피스 OP17' 테이프 → 'OP17 테이프')
+    # 웹 품목 → TU 품목 이름 (예: '원피스 OP17' 테이프 → 'OP17', '파동시커' 슈링크 → '파동시커 슈링크')
     # 드래곤볼 'fb03'처럼 소문자로 올라온 번호는 대문자로 ('드래곤볼 fb03' → 'FB03')
     name, series, cond = p["name"], p.get("series", ""), p.get("condition", "")
     name = re.sub(r"\bfb(?=\d)", "FB", name)
@@ -612,7 +614,7 @@ def display_name(p: dict) -> str:
         if name.startswith(prefix):
             name = name.removeprefix(prefix)
             break
-    return name if series in NO_CONDITION else f"{name} {cond}"
+    return name if series in NO_CONDITION or cond == TAPE else f"{name} {cond}"
 
 
 def category(p: dict) -> str:
@@ -624,7 +626,7 @@ def category(p: dict) -> str:
 def product_key(r: dict) -> tuple:
     # 정렬용 (분류 번호, 상품 이름, 상태 번호): 상태만 다른 줄은 상품 이름이 같음
     base, _, cond = r["name"].rpartition(" ")
-    if cond not in CONDITIONS:  # 상태가 안 붙은 이름 (북미)
+    if cond not in CONDITIONS:  # 상태가 안 붙은 이름 (북미·테이프)
         base, cond = r["name"], ""
     # 대소문자 구분 없이, 숫자는 크기순 (OP9 < OP10)
     base = re.sub(r"\d+", lambda m: m.group().zfill(6), base.casefold())
