@@ -28,7 +28,8 @@ if isinstance(sys.stdout, io.TextIOWrapper):
 BASE = "https://firstcard.tradinguniversekorea.com"  # 재고 사이트 주소
 API = f"{BASE}/api/inventory"  # 재고 사이트 데이터 주소
 OWNER = "tuk"  # 웹의 '우리 소유 재고' (Firstcard 직접 매입 재고는 안 건드림)
-APP_DIR = Path.home() / ".store_sync"  # 로그인 상태·엑셀 백업 저장 폴더
+APP_DIR = Path.home() / ".fcs_erp"  # 로그인 상태·엑셀·웹 백업 폴더
+OLD_APP_DIR = Path.home() / ".store_sync"  # 예전 이름. 처음 실행할 때 옮김
 
 FCS_ITEMS = "FCS 품목"  # 시트 이름
 TU_ITEMS = "TU 품목"
@@ -306,7 +307,7 @@ class ExcelBook:
             pass
 
     def backup(self) -> None:
-        # 마지막 저장본을 '.store_sync\excel-backup'에 복사 (최근 30개)
+        # 마지막 저장본을 '.fcs_erp\excel-backup'에 복사 (최근 30개)
         bdir = APP_DIR / "excel-backup"
         bdir.mkdir(parents=True, exist_ok=True)
         stem, ext = self.path.stem, self.path.suffix
@@ -1038,6 +1039,8 @@ def main() -> None:
     if os.name == "nt":
         os.system("")  # 옛날 검은 창에서도 색 코드가 보이게 켜는 방법
     prepare()  # 크롬·패키지 확인
+    if OLD_APP_DIR.exists() and not APP_DIR.exists():
+        OLD_APP_DIR.rename(APP_DIR)  # 로그인·백업 그대로 이어서 씀
     try:
         book = ExcelBook()
         book.backup()  # 바꾸기 전에 백업
