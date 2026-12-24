@@ -1,5 +1,5 @@
 # 업데이트.bat 맨 윗줄: 파이썬 3.15가 있는지 확인하고, 있으면 이 파일을 3.15로 실행하는 명령 (지우지 마세요)
-# 업데이트: TU 판매 웹 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
+# 업데이트: TU 판매를 재고 사이트에 올리기 → 금액 고정 → 단가·재고 → 단가 변경 기록
 # 판매관리 엑셀을 연 채로 아무 때나 실행 (여러 번 눌러도 중복 없음)
 import contextlib
 import datetime as dt
@@ -24,11 +24,11 @@ if isinstance(sys.stdout, io.TextIOWrapper):
     sys.stdout.reconfigure(encoding="utf-8")
 
 
-# 설정 — 엑셀 구조나 웹 주소가 바뀌면 여기만 고치면 됨
+# 설정 — 엑셀 구조나 재고 사이트 주소가 바뀌면 여기만 고치면 됨
 BASE = "https://firstcard.tradinguniversekorea.com"  # 재고 사이트 주소
 API = f"{BASE}/api/inventory"  # 재고 사이트 데이터 주소
-OWNER = "tuk"  # 웹의 '우리 소유 재고' (Firstcard 직접 매입 재고는 안 건드림)
-APP_DIR = Path.home() / ".fcs_erp"  # 로그인 상태·엑셀·웹 백업 폴더
+OWNER = "tuk"  # 재고 사이트의 '우리 소유 재고' (Firstcard 직접 매입 재고는 안 건드림)
+APP_DIR = Path.home() / ".fcs_erp"  # 로그인 상태·엑셀·재고 사이트 백업 폴더
 OLD_APP_DIR = Path.home() / ".store_sync"  # 예전 이름. 처음 실행할 때 옮김
 
 FCS_ITEMS = "FCS 품목"  # 시트 이름
@@ -49,14 +49,14 @@ LOG_FIRST, LOG_LAST = 3, 2002
 M_ROWS = M_LAST - M_FIRST + 1  # FCS·TU 품목 칸 수
 LOG_ROWS = LOG_LAST - LOG_FIRST + 1  # 단가 변경 칸 수
 
-# 엑셀 결제 → 웹 판매유형 (웹에 현금 칸이 없어 현금은 퍼카결제). 위탁('반품처리')은 안 건드림
+# 엑셀 결제 → 재고 사이트 판매유형 (재고 사이트에 현금 칸이 없어 현금은 퍼카결제). 위탁('반품처리')은 안 건드림
 KIND = {"카드": "카드결제", "이체": "계좌이체", "현금": "퍼카결제"}
-# 퍼카결제는 웹에서 손으로 넣기도 해서 웹이 많아도 줄이지 않고 경고만
+# 퍼카결제는 재고 사이트에서 손으로 넣기도 해서 재고 사이트가 많아도 줄이지 않고 경고만
 FCARD = KIND["현금"]
-# 이 날짜부터만 웹 판매를 올림 (프로그램을 쓰기 전 11월 기록은 절대 안 바꿈)
+# 이 날짜부터만 재고 사이트 판매를 올림 (프로그램을 쓰기 전 11월 기록은 절대 안 바꿈)
 WEB_EDIT_FROM = dt.date(2026, 12, 1)
 WEB_LOCKED_UNTIL = WEB_EDIT_FROM - dt.timedelta(days=1)  # 11월 30일
-MAX_PRODUCTS_PER_SAVE = 50  # 웹 간편입력은 한 번에 품목 50개까지
+MAX_PRODUCTS_PER_SAVE = 50  # 재고 사이트 간편입력은 한 번에 품목 50개까지
 BIG_QTY = 100  # 한 줄 수량이 이보다 크면 오타일 수 있어 경고
 EXTRA_ROWS = 100  # 표 아래에 잘못 적은 줄을 찾아볼 행 수
 
@@ -64,9 +64,9 @@ EXTRA_ROWS = 100  # 표 아래에 잘못 적은 줄을 찾아볼 행 수
 PACKAGES = {"xlwings": "0.37.8", "playwright": "1.64.1"}
 
 # TU 품목 이름은 괄호 없이 '파동시커 슈링크', 'FB01 슈링크', 'OP18' (매장에서 치기 편하게)
-# 웹 이름 앞에서 떼는 시리즈 이름 (긴 것부터)
+# 재고 사이트 이름 앞에서 떼는 시리즈 이름 (긴 것부터)
 SERIES_PREFIXES = ["일판 드래곤볼 ", "드래곤볼 ", "원피스 "]
-# 웹 시리즈 이름이 바뀌어도 같은 분류로 {웹: 엑셀}
+# 재고 사이트 시리즈 이름이 바뀌어도 같은 분류로 {재고 사이트: 엑셀}
 SERIES_ALIASES = {"일판 드래곤볼": "드래곤볼", "일판 원피스": "원피스"}
 # 북미는 슈링크뿐이라 상태 생략 (이름은 시트에서 한글로 고쳐 씀)
 NO_CONDITION = ["북미 포켓몬"]
@@ -78,7 +78,7 @@ TAPE_CUT = "테이프컷"
 NON_SHRINK_SERIES = "일판 포켓몬"
 # 논슈링크 단가 = 슈링크 단가 − 할인액
 NON_SHRINK_DISCOUNT = 5000
-# 웹에 있어도 엑셀에 안 넣는 품목코드 (웹에서 지울 수 없는 잘못 등록된 품목)
+# 재고 사이트에 있어도 엑셀에 안 넣는 품목코드 (재고 사이트에서 지울 수 없는 잘못 등록된 품목)
 SKIP_CODES = {
     "TU-47e95b10-c525-42de-b599-817cf61a9df8",  # 드래곤볼 FB01 슈링크 (실제로는 테이프만 있음)
 }
@@ -333,8 +333,8 @@ class ExcelBook:
             )
 
 
-# 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 웹 판매유형)별로 합산
-# 이상해서 건너뛴 줄이 있으면 unsure=True (빠진 합계라 웹을 줄이면 안 됨)
+# 1) 판매 읽기: 날짜 시트 TU 표를 (품목코드, 재고 사이트 판매유형)별로 합산
+# 이상해서 건너뛴 줄이 있으면 unsure=True (빠진 합계라 재고 사이트를 줄이면 안 됨)
 def read_tu_sales(
     book: ExcelBook, sheet: str, codes: dict[str, str]
 ) -> tuple[dict[tuple[str, str], int], list[str], bool]:
@@ -351,18 +351,18 @@ def read_tu_sales(
             unsure = True
             continue
         code = codes.get(item)
-        if not code:  # 이름 오타·웹에 없는 품목 (엑셀에서도 빨간색)
-            problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드가 없어요 → 웹에 안 올려요")
-            unsure = True  # 이 판매가 빠진 합계라 웹을 줄이면 안 됨
+        if not code:  # 이름 오타·재고 사이트에 없는 품목 (엑셀에서도 빨간색)
+            problems.append(f"{x}행 '{item}': TU 품목에 없거나 품목코드가 없어요 → 재고 사이트에 안 올려요")
+            unsure = True  # 이 판매가 빠진 합계라 재고 사이트를 줄이면 안 됨
             continue
         if not pay and is_number(amt) and amt == 0:
-            continue  # 0원 서비스 (결제 없음) → 웹에 안 올림
+            continue  # 0원 서비스 (결제 없음) → 재고 사이트에 안 올림
         if pay not in KIND:
             problems.append(f"{x}행 '{item}': 결제 '{pay}' → 건너뛰어요")
             unsure = True
             continue
         if qty == 0:
-            continue  # 수량 0 = 판매 취소 (웹에서도 빠짐)
+            continue  # 수량 0 = 판매 취소 (재고 사이트에서도 빠짐)
         if not is_number(qty) or qty < 0 or qty != int(qty):
             problems.append(f"{x}행 '{item}': 수량 '{qty}' → 건너뛰어요")
             unsure = True
@@ -373,13 +373,13 @@ def read_tu_sales(
     return dict(totals), problems, unsure
 
 
-# 2) 웹 판매를 엑셀과 같게: 엑셀이 많으면 추가, 적으면 줄임 (y를 눌러야만)
+# 2) 재고 사이트 판매를 엑셀과 같게: 엑셀이 많으면 추가, 적으면 줄임 (y를 눌러야만)
 def is_closed(q: dict) -> bool:
     return bool(q.get("monthClosed") or (q.get("closing") or {}).get("closed"))
 
 
 def quantities(q: dict) -> dict[tuple[str, str], int]:
-    # 웹 간편입력 → {(품목코드, 판매유형): 수량} (0인 칸은 뺌)
+    # 재고 사이트 간편입력 → {(품목코드, 판매유형): 수량} (0인 칸은 뺌)
     out = defaultdict(int)
     for i in q.get("items", []):
         out[(i["productId"], i["kind"])] += int(i["quantity"])
@@ -398,34 +398,34 @@ def push_sales(
 
     q = web.quick_sheet(d)
     if q.get("monthClosed"):
-        warn("이번 달이 웹에서 마감돼 판매는 올리지 않아요.")
+        warn("이번 달이 재고 사이트에서 마감돼 판매는 올리지 않아요.")
         return
     if (q.get("closing") or {}).get("closed"):
-        warn(f"{md(d)}은 웹에서 이미 마감돼 판매는 올리지 않아요.")
+        warn(f"{md(d)}은 재고 사이트에서 이미 마감돼 판매는 올리지 않아요.")
         return
     before = quantities(q)  # 모든 판매유형 (저장 후 확인용)
     webq = {k: v for k, v in before.items() if k[1] in KIND.values()}
 
-    # 웹을 엑셀 수량으로 맞춤 (하루 총수량이라 다시 눌러도 중복 없음)
+    # 재고 사이트를 엑셀 수량으로 맞춤 (하루 총수량이라 다시 눌러도 중복 없음)
     # 건너뛴 줄이 있거나 TU 표가 비어 있으면 줄이지 않고 '확인 필요'만
     can_reduce = not unsure and bool(excel)
     ups, cut_rows, fc_more, adds, checks, same = [], [], [], 0, 0, 0
     keys = sorted(set(excel) | set(webq), key=lambda k: (label(k[0]), k[1]))
     nw = max([width("품목")] + [width(label(k[0])) for k in keys])
-    print(f"\n[웹 판매 비교] {d}")
+    print(f"\n[재고 사이트 판매 비교] {d}")
     if keys:
-        print(f"{pad('품목', nw)}  {pad('결제', 8)}  엑셀    웹")
+        print(f"{pad('품목', nw)}  {pad('결제', 8)}  엑셀  사이트")
     for k in keys:
         e, w = excel.get(k, 0), webq.get(k, 0)
-        row = f"{pad(label(k[0]), nw)}  {pad(k[1], 8)}  {e:>4}  {w:>4}"
+        row = f"{pad(label(k[0]), nw)}  {pad(k[1], 8)}  {e:>4}  {w:>6}"
         if e == w:
             same += 1
             print(row + f" {OK} 완료")
-        elif e < w and k[1] == FCARD:  # 웹에서 손으로 넣은 퍼카결제일 수 있음
-            fc_more.append(f"{label(k[0])} 엑셀 현금 {e}·웹 퍼카결제 {w}")
-            print(row + f" {WARN} 웹이 많음")
+        elif e < w and k[1] == FCARD:  # 재고 사이트에서 손으로 넣은 퍼카결제일 수 있음
+            fc_more.append(f"{label(k[0])} 엑셀 현금 {e}·재고 사이트 퍼카결제 {w}")
+            print(row + f" {WARN} 재고 사이트가 많음")
         elif e < w and not (can_reduce and k[0] in names):
-            # TU 품목에 없는 웹 품목은 엑셀에 적을 수 없으니 줄이지 않음
+            # TU 품목에 없는 재고 사이트 품목은 엑셀에 적을 수 없으니 줄이지 않음
             checks += 1
             print(row + f" {WARN} 확인 필요")
         else:
@@ -439,8 +439,8 @@ def push_sales(
     print(f"완료 {same} · 추가 {adds} · 줄임 {len(cut_rows)} · 확인 필요 {checks}")
     if fc_more:
         warn(
-            f"웹 퍼카결제가 엑셀 현금보다 많아 줄이지 않았어요 ({', '.join(fc_more)}). "
-            "웹에서 손으로 넣은 게 맞는지, 엑셀에 현금 판매를 빠뜨리지 않았는지 확인하세요."
+            f"재고 사이트 퍼카결제가 엑셀 현금보다 많아 줄이지 않았어요 ({', '.join(fc_more)}). "
+            "재고 사이트에서 손으로 넣은 게 맞는지, 엑셀에 현금 판매를 빠뜨리지 않았는지 확인하세요."
         )
     if checks:
         if unsure:
@@ -448,31 +448,31 @@ def push_sales(
         elif not excel:
             why = "이 시트 TU 표가 비어 있음"
         else:
-            why = "TU 품목 시트에 없는 웹 품목"
-        warn(f"{why} 때문에 '확인 필요' 줄은 웹에 저장하지 않았어요. 엑셀을 고치고 다시 실행하세요.")
+            why = "TU 품목 시트에 없는 재고 사이트 품목"
+        warn(f"{why} 때문에 '확인 필요' 줄은 재고 사이트에 저장하지 않았어요. 엑셀을 고치고 다시 실행하세요.")
     if not ups:
         return
     if d > dt.date.today():  # 연도가 잘못 잡힌 시트 (예: 내년에 남아 있는 '11월17일')
-        warn(f"{md(d)}은 아직 안 온 날짜라 웹에 올리지 않아요.")
+        warn(f"{md(d)}은 아직 안 온 날짜라 재고 사이트에 올리지 않아요.")
         return
     if d < WEB_EDIT_FROM:  # 비교표만 보여주고 저장은 안 함
         warn(
-            f"웹 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
-            f"{md(WEB_LOCKED_UNTIL)}까지 기록은 바꾸지 않아요 (웹에서 직접 확인)."
+            f"재고 사이트 판매는 {md(WEB_EDIT_FROM)}부터 올려요. "
+            f"{md(WEB_LOCKED_UNTIL)}까지 기록은 바꾸지 않아요 (재고 사이트에서 직접 확인)."
         )
         return
 
     if cut_rows:  # 실수로 y를 누르지 않게 줄어드는 판매를 한 번 더 보여줌
-        warn("웹에서 줄어드는 판매: " + ", ".join(cut_rows))
-    if not ask_yes(f"웹에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) "):
+        warn("재고 사이트에서 줄어드는 판매: " + ", ".join(cut_rows))
+    if not ask_yes(f"재고 사이트에 {len(ups)}건 저장할까요? (추가 {adds} · 줄임 {len(cut_rows)}) (y/N) "):
         warn("판매 저장은 건너뛰었어요.")
         return
 
-    # 저장 전 웹 상태를 파일로 남김 (문제가 생기면 보고 되돌림)
+    # 저장 전 재고 사이트 상태를 파일로 남김 (문제가 생기면 보고 되돌림)
     snap = save_web_snapshot(d, q)
-    ok(f"저장 전 웹 상태 백업: {snap}")
+    ok(f"저장 전 재고 사이트 상태 백업: {snap}")
 
-    # 바뀐 칸만 50개씩 저장. 웹은 품목·결제별로 덮어써서 안 보낸 칸은 그대로 (0이면 비워짐)
+    # 바뀐 칸만 50개씩 저장. 재고 사이트는 품목·결제별로 덮어써서 안 보낸 칸은 그대로 (0이면 비워짐)
     chunks, cur, ids = [], [], set()
     for it in ups:
         if it["productId"] not in ids and len(ids) >= MAX_PRODUCTS_PER_SAVE:
@@ -481,17 +481,17 @@ def push_sales(
         cur.append(it)
         ids.add(it["productId"])
     chunks.append(cur)
-    expect = dict(before)  # 저장하면서 웹이 이렇게 돼 있어야 함
+    expect = dict(before)  # 저장하면서 재고 사이트가 이렇게 돼 있어야 함
     for i, chunk in enumerate(chunks, 1):
         if len(chunks) > 1:
             # 중간에 멈춰도 다시 실행하면 나머지만 올라감
             info(f"저장 중 {i}/{len(chunks)} (중간에 멈추면 다시 실행)")
-        # y를 기다리는 동안 웹이 바뀌었거나 마감됐으면 덮어쓰지 않고 멈춤
+        # y를 기다리는 동안 재고 사이트가 바뀌었거나 마감됐으면 덮어쓰지 않고 멈춤
         q = web.quick_sheet(d)
         if is_closed(q):
-            die(f"그사이 웹에서 {md(d)}이 마감됐어요. 판매 저장을 멈췄어요.")
+            die(f"그사이 재고 사이트에서 {md(d)}이 마감됐어요. 판매 저장을 멈췄어요.")
         if quantities(q) != expect:
-            die("비교한 뒤에 웹 판매가 바뀌었어요 (다른 사람이 수정 중). 덮어쓰지 않고 멈췄어요. 다시 실행해 주세요.")
+            die("비교한 뒤에 재고 사이트 판매가 바뀌었어요 (다른 사람이 수정 중). 덮어쓰지 않고 멈췄어요. 다시 실행해 주세요.")
         web.post(
             "quick-sheet",
             {
@@ -505,14 +505,14 @@ def push_sales(
             },
         )
         expect.update({(it["productId"], it["kind"]): it["quantity"] for it in chunk})
-        expect = {k: v for k, v in expect.items() if v}  # 0인 칸은 웹에서 없어짐
+        expect = {k: v for k, v in expect.items() if v}  # 0인 칸은 재고 사이트에서 없어짐
 
     # 저장 후 다시 불러와서 정말 들어갔는지 확인
     after = quantities(web.quick_sheet(d))
     bad = [it for it in ups if after.get((it["productId"], it["kind"]), 0) != it["quantity"]]
     if bad:
         die(f"저장 후 확인해 보니 {len(bad)}건이 반영되지 않았어요: {bad}")
-    # 안 보낸 칸(반품처리·입고)이 그대로인지도 확인 (웹 저장 방식이 바뀌면 여기서 잡힘)
+    # 안 보낸 칸(반품처리·입고)이 그대로인지도 확인 (재고 사이트 저장 방식이 바뀌면 여기서 잡힘)
     sent = {(it["productId"], it["kind"]) for it in ups}
     lost = [
         f"{label(k[0])} {k[1]} {before.get(k, 0)}→{after.get(k, 0)}"
@@ -520,8 +520,8 @@ def push_sales(
         if k not in sent and after.get(k, 0) != before.get(k, 0)
     ]
     if lost:
-        die(f"저장 후 웹에서 보내지 않은 {len(lost)}건이 바뀌었어요: {', '.join(lost)}\n  저장 전 상태: {snap}")
-    ok(f"웹에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로예요)")
+        die(f"저장 후 재고 사이트에서 보내지 않은 {len(lost)}건이 바뀌었어요: {', '.join(lost)}\n  저장 전 상태: {snap}")
+    ok(f"재고 사이트에 {len(ups)}건 저장 확인 (추가 {adds} · 줄임 {len(cut_rows)}, 나머지는 그대로예요)")
 
 
 def save_web_snapshot(d: dt.date, q: dict) -> Path:
@@ -597,7 +597,7 @@ def freeze_amounts(book: ExcelBook, sheet: str, prices: dict[str, dict]) -> int:
     return total
 
 
-# 4) TU 품목 갱신: 웹 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
+# 4) TU 품목 갱신: 재고 사이트 단가·재고 반영, 신상품 추가, 분류·이름순 정렬
 def handled(p: dict) -> bool:
     # 신상품으로 추가할지: SKIP_CODES, 북미 낱팩(영어 'pack'으로 끝남), 테이프컷, 일판 포켓몬 외 논슈링크는 안 함
     cond = p.get("condition", "")
@@ -607,7 +607,7 @@ def handled(p: dict) -> bool:
 
 
 def display_name(p: dict) -> str:
-    # 웹 품목 → TU 품목 이름 ('원피스 OP17' 테이프 → 'OP17', 'fb03' → 'FB03')
+    # 재고 사이트 품목 → TU 품목 이름 ('원피스 OP17' 테이프 → 'OP17', 'fb03' → 'FB03')
     name, series, cond = p["name"], p.get("series", ""), p.get("condition", "")
     name = re.sub(r"\bfb(?=\d)", "FB", name)
     for prefix in SERIES_PREFIXES:
@@ -641,7 +641,7 @@ def base_name(name: str) -> str | None:
 
 
 def clean_products(state: dict) -> tuple[list[dict], list[str]]:
-    # 웹 품목 검사: = + - @ 로 시작하면 엑셀이 수식으로 읽어서 건너뜀. 단가·재고가 숫자가 아니면 없음·0
+    # 재고 사이트 품목 검사: = + - @ 로 시작하면 엑셀이 수식으로 읽어서 건너뜀. 단가·재고가 숫자가 아니면 없음·0
     def bad_text(v) -> bool:
         v = "" if v is None else str(v)
         return v[:1] in ("=", "+", "-", "@") or any(ord(c) < 32 for c in v)
@@ -665,7 +665,7 @@ class TuPlan(NamedTuple):
     rows: list[dict]  # 새 TU 품목 줄 (정렬 끝남)
     changed: list[tuple]  # 단가 바뀐 품목 (이름, 이전 단가, 새 단가)
     added: list[str]  # 신상품 이름
-    gone: list[str]  # 웹에서 없어진 품목 이름
+    gone: list[str]  # 재고 사이트에서 없어진 품목 이름
     new_items: list[tuple]  # 단가 변경에 기록할 신상품 (이름, 단가)
 
 
@@ -676,9 +676,9 @@ def plan_tu_items(raw: list[list], products: list[dict]) -> TuPlan:
         if text(c)
     ]
     by_code = {r["code"]: r for r in rows if r["code"]}
-    # 코드 없이 직접 적은 줄 (같은 이름의 웹 품목이 나오면 코드만 붙임)
+    # 코드 없이 직접 적은 줄 (같은 이름의 재고 사이트 품목이 나오면 코드만 붙임)
     no_code = {r["name"]: r for r in rows if not r["code"]}
-    # 웹에서 '제거됨' 품목은 없는 것으로 봄
+    # 재고 사이트에서 '제거됨' 품목은 없는 것으로 봄
     active = {p["id"]: p for p in products if not p.get("archivedAt")}
     used = {r["name"] for r in rows}
 
@@ -688,7 +688,7 @@ def plan_tu_items(raw: list[list], products: list[dict]) -> TuPlan:
         name = display_name(p)
         r = by_code.get(code) or no_code.pop(name, None)
         is_new = r is None
-        if r is None:  # 엑셀에 없는 웹 품목 → 신상품으로 추가
+        if r is None:  # 엑셀에 없는 재고 사이트 품목 → 신상품으로 추가
             if not handled(p) or (p.get("priceGross") is None and not p.get("currentStock")):
                 continue  # 안 다루는 품목, 단가도 재고도 없는 품목은 추가 안 함
             if name in used:  # 이름이 겹치면 판매가 엉뚱한 품목으로 가니 코드를 붙여 구분 (시트에서 고쳐 씀)
@@ -698,14 +698,14 @@ def plan_tu_items(raw: list[list], products: list[dict]) -> TuPlan:
             used.add(name)
             added.append(r["name"])
         r["code"] = code
-        g = p.get("priceGross")  # 웹 단가 (부가세 포함)
+        g = p.get("priceGross")  # 재고 사이트 단가 (부가세 포함)
         # 논슈링크는 제외 (슈링크 단가에서 계산)
         if g is not None and base_name(r["name"]) is None:
             if not is_new and g != r["price"]:
                 changed.append((r["name"], r["price"], g))
             r["price"] = g
 
-    # 재고는 웹 값. 웹에서 없어진 품목은 줄은 남기고 재고 0
+    # 재고는 재고 사이트 값. 재고 사이트에서 없어진 품목은 줄은 남기고 재고 0
     gone = []
     for r in rows:
         if r["code"] in active:
@@ -751,7 +751,7 @@ def write_tu_items(book: ExcelBook, plan: TuPlan, before: list[list]) -> None:
     for n in added:
         print(f"신상품 추가  {n}")
     if plan.gone:
-        warn(f"웹에서 없어진 품목은 엑셀에 남겨 뒀어요: {', '.join(plan.gone)}")
+        warn(f"재고 사이트에서 없어진 품목은 엑셀에 남겨 뒀어요: {', '.join(plan.gone)}")
 
     order = {r["name"]: i for i, r in enumerate(rows)}
     log_price_changes(book, changed, plan.new_items, order, now)
@@ -777,7 +777,7 @@ def log_price_changes(
     ok(f"{PRICE_LOG}: {len(new)}건 기록")
 
 
-# 웹 접속: 전용 브라우저에 로그인 상태를 저장해 두고 사이트 API 호출
+# 재고 사이트 접속: 전용 브라우저에 로그인 상태를 저장해 두고 API 호출
 class Web:
     def __enter__(self) -> "Web":
         # Mac에는 playwright가 없어 VS Code가 못 찾는다고 표시함 (매장 PC에는 설치됨)
@@ -788,7 +788,7 @@ class Web:
         # 인터넷이 끊겼으면 바로 알리고, 로그인 안 돼 있으면 창을 띄워 로그인
         status = self._session()
         if status is None:
-            die("웹에 연결할 수 없어요. 인터넷 연결을 확인하고 다시 실행해 주세요.")
+            die("재고 사이트에 연결할 수 없어요. 인터넷 연결을 확인하고 다시 실행해 주세요.")
         if not status:
             self.ctx.close()
             self._launch(headless=False)
@@ -843,13 +843,13 @@ class Web:
                 headers={"Cache-Control": "no-store"},
             )
         except Exception:
-            die("웹 연결이 끊겼어요. 다시 실행해 주세요.")
+            die("재고 사이트 연결이 끊겼어요. 다시 실행해 주세요.")
         if not r.ok:
-            die(f"웹 조회 실패 ({r.status}): {path}")
+            die(f"재고 사이트 조회 실패 ({r.status}): {path}")
         try:
             return r.json()
         except Exception:  # 로그인 풀림·점검 중이면 JSON 대신 웹페이지가 옴
-            die(f"웹 응답을 읽지 못했어요: {path} — 다시 실행해서 로그인해 주세요.")
+            die(f"재고 사이트 응답을 읽지 못했어요: {path} — 다시 실행해서 로그인해 주세요.")
 
     def quick_sheet(self, d: dt.date) -> dict:
         return self.get("quick-sheet", {"date": d.isoformat(), "owner": OWNER})
@@ -861,7 +861,7 @@ class Web:
         except (KeyError, TypeError, ValueError):
             bd = None
         if bd is None or bd < WEB_EDIT_FROM:
-            die(f"{md(WEB_LOCKED_UNTIL)}까지 웹 기록은 바꾸지 않아요.")
+            die(f"{md(WEB_LOCKED_UNTIL)}까지 재고 사이트 기록은 바꾸지 않아요.")
         js = (
             "async ([url, body]) => {"
             " const r = await fetch(url, {"
@@ -884,7 +884,7 @@ class Web:
                 ],
             )
         except Exception:
-            die("저장 중에 웹 연결이 끊겼어요. 다시 실행하면 이미 저장된 건 '완료'로 나오고 남은 것만 올라가요.")
+            die("저장 중에 재고 사이트 연결이 끊겼어요. 다시 실행하면 이미 저장된 건 '완료'로 나오고 남은 것만 올라가요.")
         try:
             data = json.loads(r["text"])
         except Exception:
@@ -895,10 +895,10 @@ class Web:
             msg = str(data.get("error") or data.get("message") or r["status"])
             if r["status"] == 409:
                 msg += (
-                    " — 다른 사람이 동시에 고쳤거나, 그날 기준 웹 재고가 모자라요. "
-                    "다시 실행해 보고, 또 나오면 웹 재고를 확인해 주세요."
+                    " — 다른 사람이 동시에 고쳤거나, 그날 기준 재고 사이트 재고가 모자라요. "
+                    "다시 실행해 보고, 또 나오면 재고 사이트 재고를 확인해 주세요."
                 )
-            die(f"웹 저장 실패 ({r['status']}): {msg}")
+            die(f"재고 사이트 저장 실패 ({r['status']}): {msg}")
         return data
 
     def __exit__(self, *exc) -> None:
@@ -961,7 +961,7 @@ def run_update(book: ExcelBook) -> None:
         if len(same_day) > 1:
             die(f"{d} 날짜 시트가 여러 개예요: {', '.join(same_day)}. 하나만 남기고 다시 실행해 주세요.")
         excel, problems, unsure = read_tu_sales(book, name, codes)
-        # TU 박스를 FCS 표(왼쪽)에 적었으면 그 판매가 빠진 합계라 웹을 줄이면 안 됨
+        # TU 박스를 FCS 표(왼쪽)에 적었으면 그 판매가 빠진 합계라 재고 사이트를 줄이면 안 됨
         fcs_items = [text(r[0]) for r in book.read(name, f"{FCS['item']}{FIRST}:{FCS['item']}{LAST}")]
         for x, item in enumerate(fcs_items, FIRST):
             if item in codes:
@@ -970,7 +970,7 @@ def run_update(book: ExcelBook) -> None:
         for p in problems:
             warn(p)
 
-    # 웹: 판매 올리기 → 최신 단가·재고 받기
+    # 재고 사이트: 판매 올리기 → 최신 단가·재고 받기
     with Web() as web:
         if name and d:  # (d는 name이 있으면 항상 있음. 타입 검사용)
             push_sales(web, d, excel, {c: n for n, c in codes.items()}, unsure)
@@ -978,7 +978,7 @@ def run_update(book: ExcelBook) -> None:
         state = web.get("state", {"month": today.strftime("%Y-%m")})
     products, skipped = clean_products(state if isinstance(state, dict) else {})
     if skipped:
-        warn(f"웹 품목 값이 이상해서 건너뛰었어요: {', '.join(skipped)}")
+        warn(f"재고 사이트 품목 값이 이상해서 건너뛰었어요: {', '.join(skipped)}")
 
     if name:
         # FCS 표 확인 (엑셀에서도 빨간색, 금액을 0으로 고친 서비스는 제외)
